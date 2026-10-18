@@ -8877,12 +8877,17 @@ static bool gl_copy_fb_out_to_feedback(gl_renderer *renderer,
       unsigned x, unsigned y, unsigned w, unsigned h)
 {
    unsigned scale = renderer->internal_upscaling;
+   /* Use framebuffer subimage copies for normalized GLES snapshots.
+    * Floating-point storage keeps the existing image-copy preference. */
+   bool use_framebuffer_copy = gl_caps.api == GL_API_GLES &&
+         (renderer->fb_out_internal_format == GL_RGB5_A1 ||
+          renderer->fb_out_internal_format == GL_RGBA8);
 
    if (!w || !h || !renderer->fb_out.id ||
        !renderer->fb_feedback_texture.id)
       return false;
 
-   if (gl_caps.fp_glCopyImageSubData)
+   if (!use_framebuffer_copy && gl_caps.fp_glCopyImageSubData)
    {
       gl_caps.fp_glCopyImageSubData(
             renderer->fb_out.id, GL_TEXTURE_2D, 0,
@@ -8893,8 +8898,27 @@ static bool gl_copy_fb_out_to_feedback(gl_renderer *renderer,
       return true;
    }
 
-   return gl_blit_fb_out(renderer, &renderer->fb_feedback_texture,
+   if (!use_framebuffer_copy && gl_caps.fp_glBlitFramebuffer)
+      return gl_blit_fb_out(renderer, &renderer->fb_feedback_texture,
             scale, x, y, w, h);
+   {
+      GLint read_fb, active_texture;
+      glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fb);
+      glGetIntegerv(GL_ACTIVE_TEXTURE, &active_texture);
+      /* Unit 3 belongs to the feedback texture throughout the core frame.
+       * Do not disturb the independently bound native texture on unit 0. */
+      glActiveTexture(GL_TEXTURE3);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer->fb_out_fbo);
+      glReadBuffer(GL_COLOR_ATTACHMENT0);
+      glBindTexture(GL_TEXTURE_2D, renderer->fb_feedback_texture.id);
+      /* Separate source and destination textures make this portable even
+       * when the frontend exposes neither optional copy entry point. */
+      glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x * scale, y * scale,
+            x * scale, y * scale, w * scale, h * scale);
+      glActiveTexture((GLenum)active_texture);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fb);
+   }
+   return true;
 }
 
 static void gl_fb_feedback_fail(gl_renderer *renderer, const char *reason)
