@@ -9023,12 +9023,17 @@ static bool gl_copy_fb_out_to_feedback(gl_renderer *renderer,
       unsigned x, unsigned y, unsigned w, unsigned h)
 {
    unsigned scale = renderer->internal_upscaling;
+   /* Use framebuffer subimage copies for normalized GLES snapshots.
+    * Floating-point storage keeps the existing image-copy preference. */
+   bool use_framebuffer_copy = gl_caps.api == GL_API_GLES &&
+         (renderer->fb_out_internal_format == GL_RGB5_A1 ||
+          renderer->fb_out_internal_format == GL_RGBA8);
 
    if (!w || !h || !renderer->fb_out.id ||
        !renderer->fb_feedback_texture.id)
       return false;
 
-   if (gl_caps.fp_glCopyImageSubData)
+   if (!use_framebuffer_copy && gl_caps.fp_glCopyImageSubData)
    {
       gl_caps.fp_glCopyImageSubData(
             renderer->fb_out.id, GL_TEXTURE_2D, 0,
@@ -9039,15 +9044,16 @@ static bool gl_copy_fb_out_to_feedback(gl_renderer *renderer,
       return true;
    }
 
-   if (gl_caps.fp_glBlitFramebuffer)
+   if (!use_framebuffer_copy && gl_caps.fp_glBlitFramebuffer)
       return gl_blit_fb_out(renderer, &renderer->fb_feedback_texture,
             scale, x, y, w, h);
    {
-      GLint read_fb, active_texture, texture;
+      GLint read_fb, active_texture;
       glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fb);
       glGetIntegerv(GL_ACTIVE_TEXTURE, &active_texture);
-      glActiveTexture(GL_TEXTURE0);
-      glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+      /* Unit 3 belongs to the feedback texture throughout the core frame.
+       * Do not disturb the independently bound native texture on unit 0. */
+      glActiveTexture(GL_TEXTURE3);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer->fb_out_fbo);
       glReadBuffer(GL_COLOR_ATTACHMENT0);
       glBindTexture(GL_TEXTURE_2D, renderer->fb_feedback_texture.id);
@@ -9055,7 +9061,6 @@ static bool gl_copy_fb_out_to_feedback(gl_renderer *renderer,
        * when the frontend exposes neither optional copy entry point. */
       glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x * scale, y * scale,
             x * scale, y * scale, w * scale, h * scale);
-      glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
       glActiveTexture((GLenum)active_texture);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fb);
    }
