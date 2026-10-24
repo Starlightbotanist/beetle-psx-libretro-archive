@@ -7468,6 +7468,113 @@ size_t retro_serialize_size(void)
    return DEFAULT_STATE_SIZE; // 16MB
 }
 
+/* Local prototype: bounded, same-instance enhancement history. */
+#define MEMORY_SNAPSHOT_SLOTS 8
+typedef struct
+{
+   uint64_t token;
+   uint8_t *data;
+   size_t size;
+   void *gpu;
+} MemorySnapshot;
+
+static MemorySnapshot memory_snapshots[MEMORY_SNAPSHOT_SLOTS];
+static MemorySnapshot memory_staging;
+static unsigned memory_next_slot;
+static uint64_t memory_next_token;
+static unsigned memory_saves, memory_loads, memory_rejected;
+
+void retro_clear_memory_snapshots(void)
+{
+   unsigned i;
+   GPU_MemorySnapshotSelect(NULL);
+   for (i = 0; i <= MEMORY_SNAPSHOT_SLOTS; i++)
+   {
+      MemorySnapshot *state = i == MEMORY_SNAPSHOT_SLOTS ?
+         &memory_staging : &memory_snapshots[i];
+      GPU_MemorySnapshotFree(state->gpu);
+      free(state->data);
+      memset(state, 0, sizeof(*state));
+   }
+   if (log_cb && (memory_saves || memory_loads || memory_rejected))
+      log_cb(RETRO_LOG_INFO, "[memory snapshot] saves=%u loads=%u rejected=%u slots=%u\n",
+            memory_saves, memory_loads, memory_rejected, MEMORY_SNAPSHOT_SLOTS);
+   memory_saves = memory_loads = memory_rejected = memory_next_slot = 0;
+}
+
+static bool memory_same_instance(void)
+{
+   enum retro_savestate_context context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+   return environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) &&
+      context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
+}
+
+static bool memory_save_snapshot(void *data, size_t size, size_t used)
+{
+   MemorySnapshot old;
+   uint64_t token;
+   unsigned i;
+   if (used < 32 || used > size || memory_next_token == UINT64_C(0xFFFFFFFFFFFF))
+      return false;
+   if (!GPU_MemorySnapshotMatches(memory_staging.gpu))
+   {
+      GPU_MemorySnapshotFree(memory_staging.gpu);
+      memory_staging.gpu = GPU_MemorySnapshotCreate();
+   }
+   if (!memory_staging.gpu)
+      return false;
+   if (memory_staging.size != used)
+   {
+      uint8_t *replacement = (uint8_t *)realloc(memory_staging.data, used);
+      if (!replacement)
+         return false;
+      memory_staging.data = replacement;
+      memory_staging.size = used;
+   }
+   if (!GPU_MemorySnapshotSave(memory_staging.gpu))
+      return false;
+   token = UINT64_C(0xBEE7000000000000) | ++memory_next_token;
+   /* Same-instance identity uses the eight reserved header bytes. */
+   for (i = 0; i < 8; i++)
+      ((uint8_t *)data)[8 + i] = (uint8_t)(token >> (8 * i));
+   memcpy(memory_staging.data, data, used);
+   memory_staging.token = token;
+   old = memory_snapshots[memory_next_slot];
+   memory_snapshots[memory_next_slot] = memory_staging;
+   memory_staging = old;
+   memory_next_slot = (memory_next_slot + 1) % MEMORY_SNAPSHOT_SLOTS;
+   memory_saves++;
+   return true;
+}
+
+static bool memory_prepare_load(const void *data, size_t size, bool *enhanced)
+{
+   uint64_t token = 0;
+   unsigned i;
+   *enhanced = false;
+   GPU_MemorySnapshotSelect(NULL);
+   if (size < 32)
+      return true;
+   for (i = 0; i < 8; i++)
+      token |= (uint64_t)((const uint8_t *)data)[8 + i] << (8 * i);
+   if ((token >> 48) != 0xBEE7 || memcmp(data, "MDFNSVST", 8))
+      return true;
+   if (memory_same_instance())
+      for (i = 0; i < MEMORY_SNAPSHOT_SLOTS; i++)
+      {
+         MemorySnapshot *state = &memory_snapshots[i];
+         if (state->token == token && state->size <= size && state->data &&
+               !memcmp(state->data, data, state->size) && GPU_MemorySnapshotMatches(state->gpu))
+         {
+            GPU_MemorySnapshotSelect(state->gpu);
+            *enhanced = true;
+            return true;
+         }
+      }
+   memory_rejected++;
+   return false;
+}
+
 bool UsingFastSavestates(void)
 {
    int flags;
@@ -7483,6 +7590,7 @@ bool retro_serialize(void *data, size_t size)
 {
    StateMem st;
    bool     ret;
+   bool     enhanced;
 
    if (!data || size == 0)
       return false;
@@ -7491,6 +7599,9 @@ bool retro_serialize(void *data, size_t size)
     * every subsystem and segfaults if any of them are NULL. */
    if (!MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
+
+   enhanced = memory_same_instance() &&
+      GPU_MemorySnapshotSupported();
 
    st.data           = (uint8_t*)data;
    st.loc            = 0;
@@ -7502,6 +7613,8 @@ bool retro_serialize(void *data, size_t size)
    FastSaveStates = UsingFastSavestates();
    ret            = MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL);
    FastSaveStates = false;
+   if (ret && enhanced)
+      ret = memory_save_snapshot(data, size, st.len);
 
    if (!ret)
       log_cb(RETRO_LOG_ERROR,
@@ -7516,15 +7629,18 @@ bool retro_unserialize(const void *data, size_t size)
    /* The fog sidecar ring is keyed by a push counter that restarts with the
     * loaded state while counts inside RAM shadows survive; stale slots must
     * not satisfy post-load lookups. */
-   PGXP_GTE_InvalidateFogRing();
    StateMem st;
    bool okay;
+   bool enhanced;
 
    /* Frontends should only call this when a game is loaded, but be
     * defensive: MDFNSS_LoadSM walks every subsystem's StateAction
     * which derefs MainRAM, PSX_CDC, etc. */
    if (!data || size == 0 || !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
+   if (!memory_prepare_load(data, size, &enhanced))
+      return false;
+   PGXP_GTE_InvalidateFogRing();
 
    st.data           = (uint8_t*)data;
    st.loc            = 0;
@@ -7536,6 +7652,9 @@ bool retro_unserialize(const void *data, size_t size)
    FastSaveStates = UsingFastSavestates();
    okay           = MDFNSS_LoadSM(&st, 0, 0);
    FastSaveStates = false;
+   GPU_MemorySnapshotSelect(NULL);
+   if (okay && enhanced)
+      memory_loads++;
    return okay;
 }
 

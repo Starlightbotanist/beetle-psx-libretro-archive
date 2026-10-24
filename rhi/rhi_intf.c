@@ -40,11 +40,117 @@ enum rhi_renderer_type rhi_type                 = RHI_SOFTWARE;
 static bool gl_initialized                      = false;
 static bool vk_initialized                      = false;
 
+#include "rhi_coherence.h"
+
+typedef struct
+{
+   void *backend;
+   uint8_t clean[TT_COH_BH * TT_COH_BW];
+   uint16_t x, y, w, h;
+   bool pending;
+} RHIMemorySnapshot;
+
+bool rhi_intf_memory_snapshot_supported(void)
+{
+#ifdef HAVE_VULKAN
+   if (rhi_type == RHI_VULKAN)
+      return rhi_vulkan_memory_snapshot_supported();
+#endif
+   return false;
+}
+
+void *rhi_intf_memory_snapshot_create(void)
+{
+#ifdef HAVE_VULKAN
+   if (rhi_type == RHI_VULKAN)
+   {
+      RHIMemorySnapshot *state = (RHIMemorySnapshot *)calloc(1, sizeof(*state));
+      if (!state)
+         return NULL;
+      state->backend = rhi_vulkan_memory_snapshot_create();
+      if (!state->backend)
+      {
+         free(state);
+         return NULL;
+      }
+      return state;
+   }
+#endif
+   return NULL;
+}
+
+void rhi_intf_memory_snapshot_free(enum rhi_renderer_type type, void *snapshot)
+{
+   RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
+   if (!state)
+      return;
+#ifdef HAVE_VULKAN
+   if (type == RHI_VULKAN)
+      rhi_vulkan_memory_snapshot_free(state->backend);
+#else
+   (void)type;
+   (void)snapshot;
+#endif
+   free(state);
+}
+
+bool rhi_intf_memory_snapshot_matches(void *snapshot)
+{
+#ifdef HAVE_VULKAN
+   if (rhi_type == RHI_VULKAN)
+      return snapshot && rhi_vulkan_memory_snapshot_matches(((RHIMemorySnapshot *)snapshot)->backend);
+#endif
+   (void)snapshot;
+   return false;
+}
+
+bool rhi_intf_memory_snapshot_save(void *snapshot)
+{
+   RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
+#ifdef HAVE_VULKAN
+   if (state && rhi_type == RHI_VULKAN && rhi_vulkan_memory_snapshot_save(state->backend))
+   {
+      memcpy(state->clean, tt_coh_clean, sizeof(state->clean));
+      state->x = tt_coh_dax; state->y = tt_coh_day;
+      state->w = tt_coh_daw; state->h = tt_coh_dah;
+      state->pending = tt_coh_da_pending;
+      return true;
+   }
+#endif
+   (void)snapshot;
+   return false;
+}
+
+bool rhi_intf_memory_snapshot_prepare(void *snapshot)
+{
+#ifdef HAVE_VULKAN
+   if (snapshot && rhi_type == RHI_VULKAN)
+      return rhi_vulkan_memory_snapshot_prepare(((RHIMemorySnapshot *)snapshot)->backend);
+#endif
+   (void)snapshot;
+   return false;
+}
+
+bool rhi_intf_memory_snapshot_load(void *snapshot)
+{
+   RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
+#ifdef HAVE_VULKAN
+   if (state && rhi_type == RHI_VULKAN && rhi_vulkan_memory_snapshot_load(state->backend))
+   {
+      memcpy(tt_coh_clean, state->clean, sizeof(state->clean));
+      tt_coh_dax = state->x; tt_coh_day = state->y;
+      tt_coh_daw = state->w; tt_coh_dah = state->h;
+      tt_coh_da_pending = state->pending;
+      return true;
+   }
+#endif
+   (void)snapshot;
+   return false;
+}
+
 /* GPU reset defaults */
 static int rhi_width_mode = WIDTH_MODE_256;
 static int rhi_height_mode = HEIGHT_MODE_240;
-
-#include "rhi_coherence.h"
 
 static bool rhi_soft_open(bool is_pal)
 {

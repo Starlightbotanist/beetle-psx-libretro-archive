@@ -6952,7 +6952,7 @@ static void renderer_init(Renderer *self,
    {
       struct ImageCreateInfo palette_info = image_create_info_render_target(256, 1, VK_FORMAT_R32_UINT);
       palette_info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
-      palette_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+      palette_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_STORAGE_BIT;
       ih_move(&self->palette_cache, device_create_image(self->device, &palette_info, NULL));
       image_set_layout(ih_get(&self->palette_cache), Layout_General);
@@ -11727,6 +11727,7 @@ static uint16_t *renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect,
 
 static void renderer_fini(Renderer *self)
 {
+   retro_clear_memory_snapshots();
    renderer_flush(self);
    texture_tracker_free(self->tracker); /* heap tracker: explicit teardown */
    self->tracker = NULL;
@@ -20762,6 +20763,166 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
 static Context *context = NULL;
 static Device *device = NULL;
 static Renderer *renderer = NULL;
+static bool adaptive_smoothing;
+static bool super_sampling;
+static bool memory_snapshot_pending_reported;
+
+typedef struct
+{
+   Renderer *owner;
+   ImageHandle images[3];
+   FBAtlas atlas;
+   RenderState state;
+   uint32_t written[VRAM_PROV_WORDS];
+   unsigned scaling;
+   FilterMode filter;
+   bool captured;
+   int color_policy, dither_policy;
+} VulkanMemorySnapshot;
+
+extern enum dither_mode psx_gpu_dither_mode;
+
+bool rhi_vulkan_memory_snapshot_supported(void)
+{
+   return renderer && renderer->valid && !psx_hdr_active &&
+      renderer->msaa == 1 && renderer->scaling <= 4 &&
+      !renderer->texture_tracking_enabled && !adaptive_smoothing && !super_sampling;
+}
+
+void rhi_vulkan_memory_snapshot_free(void *snapshot)
+{
+   VulkanMemorySnapshot *state = (VulkanMemorySnapshot *)snapshot;
+   unsigned i;
+   if (!state)
+      return;
+   for (i = 0; i < 3; i++)
+      ih_reset(&state->images[i]);
+   free(state);
+}
+
+void *rhi_vulkan_memory_snapshot_create(void)
+{
+   VulkanMemorySnapshot *state;
+   Image *sources[3];
+   unsigned i;
+   if (!rhi_vulkan_memory_snapshot_supported())
+      return NULL;
+   state = (VulkanMemorySnapshot *)calloc(1, sizeof(*state));
+   if (!state)
+      return NULL;
+   state->owner = renderer;
+   state->scaling = renderer->scaling;
+   sources[0] = ih_get(&renderer->framebuffer);
+   sources[1] = ih_get(&renderer->scaled_framebuffer);
+   sources[2] = ih_get(&renderer->palette_cache);
+   for (i = 0; i < 3; i++)
+   {
+      ImageCreateInfo info = *image_get_create_info(sources[i]);
+      info.levels = 1;
+      info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
+      ih_move(&state->images[i], device_create_image(device, &info, NULL));
+      if (!ih_is_valid(&state->images[i]))
+      {
+         rhi_vulkan_memory_snapshot_free(state);
+         return NULL;
+      }
+      image_set_layout(ih_get(&state->images[i]), Layout_General);
+   }
+   return state;
+}
+
+bool rhi_vulkan_memory_snapshot_matches(void *snapshot)
+{
+   VulkanMemorySnapshot *state = (VulkanMemorySnapshot *)snapshot;
+   return state && rhi_vulkan_memory_snapshot_supported() &&
+      state->owner == renderer && state->scaling == renderer->scaling &&
+      (!state->captured || (state->filter == (FilterMode)filter_mode &&
+       state->color_policy == (int)psx_internal_color_mode &&
+       state->dither_policy == (int)psx_gpu_dither_mode));
+}
+
+bool rhi_vulkan_memory_snapshot_prepare(void *snapshot)
+{
+   if (!rhi_vulkan_memory_snapshot_matches(snapshot))
+      return false;
+   if (renderer->atlas.renderpass.inside && !memory_snapshot_pending_reported)
+   {
+      LOGI("[memory snapshot] draining pending render pass\n");
+      memory_snapshot_pending_reported = true;
+   }
+   fbatlas_flush_render_pass(&renderer->atlas);
+   renderer_flush_blits(renderer);
+   renderer_flush_resolves(renderer);
+   renderer_flush(renderer);
+   return true;
+}
+
+static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
+{
+   Image *live[3];
+   CommandBuffer *cmd;
+   VkOffset3D origin = { 0, 0, 0 };
+   unsigned i;
+   if (!rhi_vulkan_memory_snapshot_matches(state))
+      return false;
+   /* Emit CPU-side queues before taking a checkpoint or restoring over them. */
+   if (!rhi_vulkan_memory_snapshot_prepare(state))
+      return false;
+   renderer_ensure_command_buffer(renderer);
+   cmd = cbh_get(&renderer->cmd);
+   commandbuffer_barrier_simple(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+         VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+   live[0] = ih_get(&renderer->framebuffer);
+   live[1] = ih_get(&renderer->scaled_framebuffer);
+   live[2] = ih_get(&renderer->palette_cache);
+   for (i = 0; i < 3; i++)
+   {
+      VkExtent3D extent;
+      const ImageCreateInfo *info = image_get_create_info(live[i]);
+      extent.width = info->width;
+      extent.height = info->height;
+      extent.depth = 1;
+      commandbuffer_copy_image(cmd, load ? live[i] : ih_get(&state->images[i]),
+            load ? ih_get(&state->images[i]) : live[i], &origin, &origin, &extent);
+   }
+   commandbuffer_barrier_simple(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+   if (load)
+   {
+      renderer->atlas = state->atlas;
+      renderer->atlas.listener = renderer;
+      renderer->render_state = state->state;
+      memcpy(renderer->vram_gpu_written, state->written, sizeof(state->written));
+   }
+   else
+   {
+      state->atlas = renderer->atlas;
+      state->state = renderer->render_state;
+      state->filter = (FilterMode)filter_mode;
+      state->color_policy = (int)psx_internal_color_mode;
+      state->dither_policy = (int)psx_gpu_dither_mode;
+      state->captured = true;
+      memcpy(state->written, renderer->vram_gpu_written, sizeof(state->written));
+   }
+   renderer_flush(renderer);
+   return true;
+}
+
+bool rhi_vulkan_memory_snapshot_save(void *snapshot)
+{
+   return vulkan_memory_snapshot_copy((VulkanMemorySnapshot *)snapshot, false);
+}
+
+bool rhi_vulkan_memory_snapshot_load(void *snapshot)
+{
+   VulkanMemorySnapshot *state = (VulkanMemorySnapshot *)snapshot;
+   if (!rhi_vulkan_memory_snapshot_matches(state))
+      return false;
+   return vulkan_memory_snapshot_copy(state, true);
+}
 static unsigned scaling = 4;
 extern enum dither_mode psx_gpu_dither_mode;
 /* Deferred geometry-change state. refresh_variables must not call
@@ -20859,8 +21020,6 @@ static bool has_software_fb;
 static bool scaled_uv_offset;
 static int filter_exclude_sprites;
 static int filter_exclude_2d_polygons;
-static bool adaptive_smoothing;
-static bool super_sampling;
 static unsigned msaa = 1;
 static bool mdec_yuv;
 /*

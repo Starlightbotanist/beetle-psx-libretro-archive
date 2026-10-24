@@ -1213,8 +1213,85 @@ void GPU_RecalcClockRatio(void) {
    overclock_cpu_to_device(&GPU.GPUClockRatio);
 }
 
+typedef struct
+{
+   uint16_t *pixels;
+   size_t bytes;
+   uint8_t shift;
+   enum rhi_renderer_type type;
+   void *hardware;
+} GPUMemorySnapshot;
+
+static GPUMemorySnapshot *memory_snapshot_load;
+
+bool GPU_MemorySnapshotSupported(void)
+{
+   if (!GPU.vram || GPU.upscale_shift > 2)
+      return false;
+   if (rhi_intf_is_type() == RHI_SOFTWARE)
+      return GPU.upscale_shift != 0;
+   return rhi_intf_memory_snapshot_supported();
+}
+
+void GPU_MemorySnapshotFree(void *snapshot)
+{
+   GPUMemorySnapshot *state = (GPUMemorySnapshot *)snapshot;
+   if (!state)
+      return;
+   rhi_intf_memory_snapshot_free(state->type, state->hardware);
+   free(state->pixels);
+   free(state);
+}
+
+void *GPU_MemorySnapshotCreate(void)
+{
+   GPUMemorySnapshot *state;
+   if (!GPU_MemorySnapshotSupported())
+      return NULL;
+   state = (GPUMemorySnapshot *)calloc(1, sizeof(*state));
+   if (!state)
+      return NULL;
+   state->shift = GPU.upscale_shift;
+   state->type = rhi_intf_is_type();
+   state->bytes = (size_t)1024 * 512 * sizeof(uint16_t) << (2 * state->shift);
+   state->pixels = (uint16_t *)malloc(state->bytes);
+   if (state->type != RHI_SOFTWARE)
+      state->hardware = rhi_intf_memory_snapshot_create();
+   if (!state->pixels || (state->type != RHI_SOFTWARE && !state->hardware))
+   {
+      GPU_MemorySnapshotFree(state);
+      return NULL;
+   }
+   return state;
+}
+
+bool GPU_MemorySnapshotMatches(void *snapshot)
+{
+   GPUMemorySnapshot *state = (GPUMemorySnapshot *)snapshot;
+   return state && GPU_MemorySnapshotSupported() &&
+      state->shift == GPU.upscale_shift && state->type == rhi_intf_is_type() &&
+      (state->type == RHI_SOFTWARE || rhi_intf_memory_snapshot_matches(state->hardware));
+}
+
+bool GPU_MemorySnapshotSave(void *snapshot)
+{
+   GPUMemorySnapshot *state = (GPUMemorySnapshot *)snapshot;
+   if (!GPU_MemorySnapshotMatches(state))
+      return false;
+   if (state->hardware && !rhi_intf_memory_snapshot_save(state->hardware))
+      return false;
+   memcpy(state->pixels, GPU.vram, state->bytes);
+   return true;
+}
+
+void GPU_MemorySnapshotSelect(void *snapshot)
+{
+   memory_snapshot_load = (GPUMemorySnapshot *)snapshot;
+}
+
 void GPU_Destroy(void)
 {
+   retro_clear_memory_snapshots();
    free(GPU.vram);
    GPU.vram = NULL;
    free(state_vram_1x);
@@ -1276,6 +1353,7 @@ bool GPU_Rescale(uint8_t ushift)
     * before texel_put runs (it reads upscale_shift to compute
     * destination coords) and swap the vram pointer. */
    GPU.vram = new_vram;
+   retro_clear_memory_snapshots();
    GPU_set_upscale_shift(ushift);
 
    /* Step 4: copy the scratch buffer into the new VRAM, upscaling
@@ -3098,11 +3176,11 @@ static void gpu_restore_state_p3(bool upload_all)
    rhi_intf_set_draw_area( GPU.ClipX0, GPU.ClipY0,
                            GPU.ClipX1, GPU.ClipY1);
 
-   if (upload_all)
+   if (!memory_snapshot_load && upload_all)
       rhi_intf_load_image( 0,    0,
                            1024, 512,
                            GPU.vram, false, false);
-   else
+   else if (!memory_snapshot_load)
       gpu_upload_changed_rows();
 
    rhi_intf_set_vram_framebuffer_coords(GPU.DisplayFB_XStart, GPU.DisplayFB_YStart);
@@ -3136,6 +3214,9 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
    uint32_t fbw_cury = GPU.FBRW_CurY;
    uint32_t fbw_curx = (GPU.FBRW_CurX - GPU.FBRW_X) & 1023;
    int      ret;
+   if (load && memory_snapshot_load && memory_snapshot_load->hardware &&
+         !rhi_intf_memory_snapshot_prepare(memory_snapshot_load->hardware))
+      return 0;
    GPU_RestoreStateP1(load);
 
    /* Invalidate cache tags missing from older states. */
@@ -3321,12 +3402,21 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
       GPU.may_be_2d = may_be_2d;
    }
 
-   GPU_RestoreStateP2(load);
+   if (load && ret && memory_snapshot_load)
+   {
+      memcpy(GPU.vram, memory_snapshot_load->pixels, memory_snapshot_load->bytes);
+      if (GPU.upscale_shift > 0)
+         vram_new = NULL;
+   }
+   else
+      GPU_RestoreStateP2(load);
 
    if(load)
    {
       gpu_restore_state_p3(!(diff_load && ret));
-      if (fbw && ret)
+      if (memory_snapshot_load && ret && memory_snapshot_load->hardware)
+         ret = rhi_intf_memory_snapshot_load(memory_snapshot_load->hardware);
+      if (fbw && ret && !memory_snapshot_load)
       {
          if (fbw_rows)
             rhi_intf_load_image(fbw_x, fbw_y, fbw_w, fbw_rows, GPU.vram,
