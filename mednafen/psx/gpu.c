@@ -1213,9 +1213,11 @@ void GPU_RecalcClockRatio(void) {
    overclock_cpu_to_device(&GPU.GPUClockRatio);
 }
 
+#include "memory_pages.h"
+
 typedef struct
 {
-   uint16_t *pixels;
+   MemoryPages pixels;
    size_t bytes;
    uint8_t shift;
    enum rhi_renderer_type type;
@@ -1223,6 +1225,7 @@ typedef struct
 } GPUMemorySnapshot;
 
 static GPUMemorySnapshot *memory_snapshot_load;
+static GPUMemorySnapshot *memory_snapshot_reference;
 
 bool GPU_MemorySnapshotSupported(void)
 {
@@ -1238,8 +1241,10 @@ void GPU_MemorySnapshotFree(void *snapshot)
    GPUMemorySnapshot *state = (GPUMemorySnapshot *)snapshot;
    if (!state)
       return;
+   if (memory_snapshot_reference == state)
+      memory_snapshot_reference = NULL;
    rhi_intf_memory_snapshot_free(state->type, state->hardware);
-   free(state->pixels);
+   memory_pages_free(&state->pixels);
    free(state);
 }
 
@@ -1254,10 +1259,9 @@ void *GPU_MemorySnapshotCreate(void)
    state->shift = GPU.upscale_shift;
    state->type = rhi_intf_is_type();
    state->bytes = (size_t)1024 * 512 * sizeof(uint16_t) << (2 * state->shift);
-   state->pixels = (uint16_t *)malloc(state->bytes);
    if (state->type != RHI_SOFTWARE)
       state->hardware = rhi_intf_memory_snapshot_create();
-   if (!state->pixels || (state->type != RHI_SOFTWARE && !state->hardware))
+   if (state->type != RHI_SOFTWARE && !state->hardware)
    {
       GPU_MemorySnapshotFree(state);
       return NULL;
@@ -1280,7 +1284,10 @@ bool GPU_MemorySnapshotSave(void *snapshot)
       return false;
    if (state->hardware && !rhi_intf_memory_snapshot_save(state->hardware))
       return false;
-   memcpy(state->pixels, GPU.vram, state->bytes);
+   if (!memory_pages_save(&state->pixels, GPU.vram, state->bytes,
+         memory_snapshot_reference ? &memory_snapshot_reference->pixels : NULL))
+      return false;
+   memory_snapshot_reference = state;
    return true;
 }
 
@@ -1292,6 +1299,12 @@ void GPU_MemorySnapshotSelect(void *snapshot)
 void GPU_Destroy(void)
 {
    retro_clear_memory_snapshots();
+   if (log_cb && memory_pages_created)
+      log_cb(RETRO_LOG_INFO, "[shared pages] peak_bytes=%llu created=%llu shared=%llu restored_bytes=%llu live_bytes=%llu\n",
+            (unsigned long long)memory_pages_peak, (unsigned long long)memory_pages_created,
+            (unsigned long long)memory_pages_shared, (unsigned long long)memory_pages_restored,
+            (unsigned long long)memory_pages_live);
+   memory_pages_peak = memory_pages_created = memory_pages_shared = memory_pages_restored = 0;
    free(GPU.vram);
    GPU.vram = NULL;
    free(state_vram_1x);
@@ -3404,7 +3417,7 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
 
    if (load && ret && memory_snapshot_load)
    {
-      memcpy(GPU.vram, memory_snapshot_load->pixels, memory_snapshot_load->bytes);
+      memory_pages_load(&memory_snapshot_load->pixels, GPU.vram);
       if (GPU.upscale_shift > 0)
          vram_new = NULL;
    }
