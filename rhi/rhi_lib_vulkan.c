@@ -5937,6 +5937,13 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
    typedef struct SaveState SaveState;
    enum { RENDERER_UPLOAD_RINGS = 8 };
    enum { RENDERER_IMAGE_CACHE = 32 };
+   enum { MEMORY_TILE_SIZE = 64, MEMORY_TILE_COLS = 16, MEMORY_TILE_COUNT = 128 };
+   typedef struct MemoryTile
+   {
+      ImageHandle image;
+      struct MemoryTile *next;
+      unsigned refs, domain;
+   } MemoryTile;
    struct Renderer
    {
          /* batch-7 out-of-line methods -> free functions. */
@@ -6002,6 +6009,11 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
          ImageViewHandleVec scaled_views;
          FBAtlas atlas;
    uint32_t vram_gpu_written[VRAM_PROV_WORDS];
+   MemoryTile *memory_tiles[2][MEMORY_TILE_COUNT];
+   MemoryTile *memory_free[2];
+   bool memory_dirty[2][MEMORY_TILE_COUNT];
+   bool memory_active;
+   uint64_t memory_bytes, memory_capture_bytes, memory_restore_bytes, memory_shared;
          bool texture_tracking_enabled;
          TextureTracker *tracker;
 
@@ -6850,6 +6862,81 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color, bool expanded)
    v[3] = 0.0f;
 }
 
+
+static void memory_tiles_dirty(Renderer *self, Domain domain, const TTRect *rect)
+{
+   unsigned x, y, nx, ny;
+   if (!self || !self->memory_active || !rect->width || !rect->height)
+      return;
+   nx = min_(MEMORY_TILE_COLS, ((rect->x & 63) + rect->width + 63) / MEMORY_TILE_SIZE);
+   ny = min_(8u, ((rect->y & 63) + rect->height + 63) / MEMORY_TILE_SIZE);
+   for (y = 0; y < ny; y++)
+      for (x = 0; x < nx; x++)
+         self->memory_dirty[domain][(((rect->y / 64) + y) & 7) * MEMORY_TILE_COLS +
+            (((rect->x / 64) + x) & 15)] = true;
+}
+
+static void memory_tile_release(Renderer *self, MemoryTile *tile)
+{
+   if (tile && !--tile->refs)
+   {
+      tile->next = self->memory_free[tile->domain];
+      self->memory_free[tile->domain] = tile;
+   }
+}
+
+static MemoryTile *memory_tile_allocate(Renderer *self, unsigned domain)
+{
+   MemoryTile *tile = self->memory_free[domain];
+   if (tile)
+      self->memory_free[domain] = tile->next;
+   else
+   {
+      unsigned factor = domain == Domain_Scaled ? self->scaling : 1;
+      Image *live = ih_get(domain == Domain_Scaled ? &self->scaled_framebuffer : &self->framebuffer);
+      ImageCreateInfo info = *image_get_create_info(live);
+      tile = (MemoryTile *)calloc(1, sizeof(*tile));
+      if (!tile)
+         return NULL;
+      info.width = info.height = MEMORY_TILE_SIZE * factor;
+      info.levels = 1;
+      info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
+      ih_move(&tile->image, device_create_image(self->device, &info, NULL));
+      if (!ih_is_valid(&tile->image))
+      {
+         free(tile);
+         return NULL;
+      }
+      image_set_layout(ih_get(&tile->image), Layout_General);
+      tile->domain = domain;
+      self->memory_bytes += (uint64_t)info.width * info.height * 4;
+   }
+   tile->refs = 1;
+   tile->next = NULL;
+   return tile;
+}
+
+static void memory_tiles_fini(Renderer *self)
+{
+   unsigned d, i;
+   if (self->memory_active && log_cb)
+      log_cb(RETRO_LOG_INFO, "[shared tiles] pool_bytes=%llu capture_bytes=%llu restore_bytes=%llu shared=%llu\n",
+            (unsigned long long)self->memory_bytes, (unsigned long long)self->memory_capture_bytes,
+            (unsigned long long)self->memory_restore_bytes, (unsigned long long)self->memory_shared);
+   for (d = 0; d < 2; d++)
+   {
+      MemoryTile *tile;
+      for (i = 0; i < MEMORY_TILE_COUNT; i++)
+         memory_tile_release(self, self->memory_tiles[d][i]);
+      while ((tile = self->memory_free[d]) != NULL)
+      {
+         self->memory_free[d] = tile->next;
+         ih_reset(&tile->image);
+         free(tile);
+      }
+   }
+}
 
 static void renderer_init(Renderer *self,
       Device *device_,
@@ -9618,6 +9705,8 @@ static void renderer_resolve(Renderer *self,
       unsigned x,
       unsigned y)
 {
+   TTRect changed = { x, y, BLOCK_WIDTH, BLOCK_HEIGHT };
+   memory_tiles_dirty(self, target_domain, &changed);
    if (target_domain == Domain_Scaled)
       {
          VkRect2D _vpush = { { (int)(x), (int)(y) }, { BLOCK_WIDTH, BLOCK_HEIGHT } };
@@ -11774,6 +11863,7 @@ static uint16_t *renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect,
 static void renderer_fini(Renderer *self)
 {
    retro_clear_memory_snapshots();
+   memory_tiles_fini(self);
    renderer_flush(self);
    texture_tracker_free(self->tracker); /* heap tracker: explicit teardown */
    self->tracker = NULL;
@@ -20296,6 +20386,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
    {
       unsigned xend;
       unsigned xbegin;
+      memory_tiles_dirty(self->listener, domain, rect);
       if (fbatlas_inside_render_pass(self, rect))
          fbatlas_flush_render_pass(self);
 
@@ -20855,11 +20946,13 @@ static Device *device = NULL;
 static Renderer *renderer = NULL;
 static bool adaptive_smoothing;
 static bool super_sampling;
+static bool memory_snapshot_pending_reported;
 
 typedef struct
 {
    Renderer *owner;
-   ImageHandle images[3];
+   ImageHandle palette;
+   MemoryTile *tiles[2][MEMORY_TILE_COUNT];
    FBAtlas atlas;
    RenderState state;
    uint32_t written[VRAM_PROV_WORDS];
@@ -20874,46 +20967,35 @@ extern enum dither_mode psx_gpu_dither_mode;
 bool rhi_vulkan_memory_snapshot_supported(void)
 {
    return renderer && renderer->valid && !psx_hdr_active &&
-      renderer->msaa == 1 &&
+      renderer->msaa == 1 && renderer->scaling <= 16 &&
       !renderer->texture_tracking_enabled && !adaptive_smoothing && !super_sampling;
 }
 
 void rhi_vulkan_memory_snapshot_free(void *snapshot)
 {
    VulkanMemorySnapshot *state = (VulkanMemorySnapshot *)snapshot;
-   unsigned i;
+   unsigned d, i;
    if (!state)
       return;
-   for (i = 0; i < 3; i++)
-      ih_reset(&state->images[i]);
+   for (d = 0; d < 2; d++)
+      for (i = 0; i < MEMORY_TILE_COUNT; i++)
+         memory_tile_release(state->owner, state->tiles[d][i]);
+   ih_reset(&state->palette);
    free(state);
 }
 
 size_t rhi_vulkan_memory_snapshot_size(void)
 {
-   Image *images[3];
-   size_t bytes = sizeof(VulkanMemorySnapshot);
-   unsigned i;
-   if (!rhi_vulkan_memory_snapshot_supported())
-      return 0;
-   images[0] = ih_get(&renderer->framebuffer);
-   images[1] = ih_get(&renderer->scaled_framebuffer);
-   images[2] = ih_get(&renderer->palette_cache);
-   for (i = 0; i < 3; i++)
-   {
-      const ImageCreateInfo *info = image_get_create_info(images[i]);
-      if (info->format != VK_FORMAT_R32_UINT && info->format != VK_FORMAT_R8G8B8A8_UNORM)
-         return 0;
-      bytes += (size_t)info->width * info->height * 4;
-   }
-   return bytes;
+   size_t pixels;
+   if (!rhi_vulkan_memory_snapshot_supported()) return 0;
+   pixels = (size_t)1024 * 512 * 4;
+   return sizeof(VulkanMemorySnapshot) + pixels + pixels * renderer->scaling * renderer->scaling + 1024;
 }
 
 void *rhi_vulkan_memory_snapshot_create(void)
 {
    VulkanMemorySnapshot *state;
-   Image *sources[3];
-   unsigned i;
+   ImageCreateInfo info;
    if (!rhi_vulkan_memory_snapshot_supported())
       return NULL;
    state = (VulkanMemorySnapshot *)calloc(1, sizeof(*state));
@@ -20921,23 +21003,18 @@ void *rhi_vulkan_memory_snapshot_create(void)
       return NULL;
    state->owner = renderer;
    state->scaling = renderer->scaling;
-   sources[0] = ih_get(&renderer->framebuffer);
-   sources[1] = ih_get(&renderer->scaled_framebuffer);
-   sources[2] = ih_get(&renderer->palette_cache);
-   for (i = 0; i < 3; i++)
+   info = *image_get_create_info(ih_get(&renderer->palette_cache));
+   info.levels = 1;
+   info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+   info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
+   ih_move(&state->palette, device_create_image(device, &info, NULL));
+   if (!ih_is_valid(&state->palette))
    {
-      ImageCreateInfo info = *image_get_create_info(sources[i]);
-      info.levels = 1;
-      info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-      info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
-      ih_move(&state->images[i], device_create_image(device, &info, NULL));
-      if (!ih_is_valid(&state->images[i]))
-      {
-         rhi_vulkan_memory_snapshot_free(state);
-         return NULL;
-      }
-      image_set_layout(ih_get(&state->images[i]), Layout_General);
+      rhi_vulkan_memory_snapshot_free(state);
+      return NULL;
    }
+   image_set_layout(ih_get(&state->palette), Layout_General);
+   renderer->memory_active = true;
    return state;
 }
 
@@ -20955,6 +21032,11 @@ bool rhi_vulkan_memory_snapshot_prepare(void *snapshot)
 {
    if (!rhi_vulkan_memory_snapshot_matches(snapshot))
       return false;
+   if (renderer->atlas.renderpass.inside && !memory_snapshot_pending_reported)
+   {
+      LOGI("[memory snapshot] draining pending render pass\n");
+      memory_snapshot_pending_reported = true;
+   }
    fbatlas_flush_render_pass(&renderer->atlas);
    renderer_flush_blits(renderer);
    renderer_flush_resolves(renderer);
@@ -20964,15 +21046,36 @@ bool rhi_vulkan_memory_snapshot_prepare(void *snapshot)
 
 static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
 {
-   Image *live[3];
+   MemoryTile *next[2][MEMORY_TILE_COUNT] = {{ NULL }};
+   Image *live[2];
    CommandBuffer *cmd;
    VkOffset3D origin = { 0, 0, 0 };
-   unsigned i;
-   if (!rhi_vulkan_memory_snapshot_matches(state))
+   VkExtent3D palette_extent = { 256, 1, 1 };
+   unsigned d, i;
+   if (!rhi_vulkan_memory_snapshot_matches(state) || (load && !state->captured))
       return false;
    /* Emit CPU-side queues before taking a checkpoint or restoring over them. */
    if (!rhi_vulkan_memory_snapshot_prepare(state))
       return false;
+   if (!load)
+      for (d = 0; d < 2; d++)
+         for (i = 0; i < MEMORY_TILE_COUNT; i++)
+         {
+            MemoryTile *tile = renderer->memory_tiles[d][i];
+            if (tile && !renderer->memory_dirty[d][i])
+            {
+               tile->refs++;
+               next[d][i] = tile;
+            }
+            else if (!(next[d][i] = memory_tile_allocate(renderer, d)))
+            {
+               unsigned dd, ii;
+               for (dd = 0; dd < 2; dd++)
+                  for (ii = 0; ii < MEMORY_TILE_COUNT; ii++)
+                     memory_tile_release(renderer, next[dd][ii]);
+               return false;
+            }
+         }
    renderer_ensure_command_buffer(renderer);
    cmd = cbh_get(&renderer->cmd);
    commandbuffer_barrier_simple(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -20980,17 +21083,39 @@ static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
    live[0] = ih_get(&renderer->framebuffer);
    live[1] = ih_get(&renderer->scaled_framebuffer);
-   live[2] = ih_get(&renderer->palette_cache);
-   for (i = 0; i < 3; i++)
-   {
-      VkExtent3D extent;
-      const ImageCreateInfo *info = image_get_create_info(live[i]);
-      extent.width = info->width;
-      extent.height = info->height;
-      extent.depth = 1;
-      commandbuffer_copy_image(cmd, load ? live[i] : ih_get(&state->images[i]),
-            load ? ih_get(&state->images[i]) : live[i], &origin, &origin, &extent);
-   }
+   for (d = 0; d < 2; d++)
+      for (i = 0; i < MEMORY_TILE_COUNT; i++)
+      {
+         unsigned factor = d == Domain_Scaled ? renderer->scaling : 1;
+         MemoryTile *tile = load ? state->tiles[d][i] : next[d][i];
+         VkOffset3D offset = { (int32_t)(i % MEMORY_TILE_COLS * MEMORY_TILE_SIZE * factor),
+            (int32_t)(i / MEMORY_TILE_COLS * MEMORY_TILE_SIZE * factor), 0 };
+         VkExtent3D extent = { MEMORY_TILE_SIZE * factor, MEMORY_TILE_SIZE * factor, 1 };
+         uint64_t bytes = (uint64_t)extent.width * extent.height * 4;
+         if (tile != renderer->memory_tiles[d][i] || renderer->memory_dirty[d][i])
+         {
+            commandbuffer_copy_image(cmd, load ? live[d] : ih_get(&tile->image),
+                  load ? ih_get(&tile->image) : live[d], load ? &offset : &origin,
+                  load ? &origin : &offset, &extent);
+            if (load)
+               renderer->memory_restore_bytes += bytes;
+            else
+               renderer->memory_capture_bytes += bytes;
+         }
+         else if (!load)
+            renderer->memory_shared++;
+         if (!load)
+         {
+            memory_tile_release(renderer, state->tiles[d][i]);
+            state->tiles[d][i] = tile;
+         }
+         memory_tile_release(renderer, renderer->memory_tiles[d][i]);
+         renderer->memory_tiles[d][i] = tile;
+         tile->refs++;
+         renderer->memory_dirty[d][i] = false;
+      }
+   commandbuffer_copy_image(cmd, load ? ih_get(&renderer->palette_cache) : ih_get(&state->palette),
+         load ? ih_get(&state->palette) : ih_get(&renderer->palette_cache), &origin, &origin, &palette_extent);
    commandbuffer_barrier_simple(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);

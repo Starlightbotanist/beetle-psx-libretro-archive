@@ -1201,7 +1201,19 @@ struct gl_vram_sync_tile
 struct gl_analog;
 struct gl_post;
 
+typedef struct GLHistoryTile
+{
+   gl_texture image;
+   struct GLHistoryTile *next;
+   unsigned refs;
+} GLHistoryTile;
+
 struct gl_renderer {
+   GLHistoryTile *history_current[128], *history_free;
+   bool history_dirty[128];
+   unsigned history_users;
+   uint64_t history_bytes, history_copied, history_shared;
+   gl_texture history_stencil_scratch;
    /* Buffer used to handle PlayStation GPU draw commands */
    gl_draw_buffer *command_buffer;
    /* Buffer used to draw to the frontend's framebuffer */
@@ -1356,6 +1368,79 @@ struct gl_renderer {
    bool palette_cache_saved;
 };
 typedef struct gl_renderer gl_renderer;
+
+static bool gl_texture_init(struct gl_texture *, uint32_t, uint32_t, GLenum);
+
+static void gl_history_dirty(gl_renderer *renderer,
+      unsigned x, unsigned y, unsigned w, unsigned h)
+{
+   unsigned nx, ny, i, j;
+   if (!renderer->history_users || !w || !h) return;
+   nx = ((x & 63) + w + 63) / 64;
+   ny = ((y & 63) + h + 63) / 64;
+   if (nx > 16) nx = 16;
+   if (ny > 8) ny = 8;
+   for (j = 0; j < ny; j++)
+      for (i = 0; i < nx; i++)
+         renderer->history_dirty[(((y / 64) + j) & 7) * 16 + (((x / 64) + i) & 15)] = true;
+}
+
+static void gl_history_release(gl_renderer *renderer, GLHistoryTile *tile)
+{
+   if (tile && !--tile->refs)
+   {
+      tile->next = renderer->history_free;
+      renderer->history_free = tile;
+   }
+}
+
+static GLHistoryTile *gl_history_allocate(gl_renderer *renderer)
+{
+   GLHistoryTile *tile = renderer->history_free;
+   if (tile) renderer->history_free = tile->next;
+   else
+   {
+      tile = (GLHistoryTile *)calloc(1, sizeof(*tile));
+      if (!tile) return NULL;
+      if (!gl_texture_init(&tile->image, 64 * renderer->internal_upscaling,
+               64 * renderer->internal_upscaling, renderer->fb_out.internal_format))
+      { free(tile); return NULL; }
+      renderer->history_bytes += (uint64_t)tile->image.width * tile->image.height *
+            (renderer->fb_out.internal_format == GL_RGB5_A1 ? 2 :
+             renderer->fb_out.internal_format == GL_RGBA16F ? 8 : 4);
+   }
+   tile->refs = 1;
+   tile->next = NULL;
+   return tile;
+}
+
+static void gl_history_finish(gl_renderer *renderer)
+{
+   unsigned i;
+   GLHistoryTile *tile;
+   if (renderer->history_bytes && log_cb)
+      log_cb(RETRO_LOG_INFO, "[GL history] pool_bytes=%llu copied_tiles=%llu shared_tiles=%llu\n",
+            (unsigned long long)renderer->history_bytes,
+            (unsigned long long)renderer->history_copied,
+            (unsigned long long)renderer->history_shared);
+   for (i = 0; i < 128; i++)
+   {
+      gl_history_release(renderer, renderer->history_current[i]);
+      renderer->history_current[i] = NULL;
+   }
+   while ((tile = renderer->history_free) != NULL)
+   {
+      renderer->history_free = tile->next;
+      glDeleteTextures(1, &tile->image.id);
+      free(tile);
+   }
+   renderer->history_bytes = renderer->history_copied = renderer->history_shared = 0;
+   glDeleteTextures(1, &renderer->history_stencil_scratch.id);
+   memset(&renderer->history_stencil_scratch, 0, sizeof(renderer->history_stencil_scratch));
+   memset(renderer->history_dirty, 1, sizeof(renderer->history_dirty));
+}
+
+
 
 
 struct retro_gl
@@ -2686,6 +2771,8 @@ static void gl_vram_sync_update_gpu_written_rect(gl_renderer *renderer,
    unsigned raw_tx;
    unsigned raw_ty;
 
+   gl_history_dirty(renderer, x, y, w, h);
+
    if (!w || !h)
       return;
 
@@ -2808,6 +2895,8 @@ static void gl_vram_sync_mark_rect(gl_renderer *renderer,
    unsigned raw_tx;
    unsigned raw_ty;
    uint64_t sequence;
+
+   gl_history_dirty(renderer, x, y, w, h);
 
    if (!w || !h)
       return;
@@ -7660,7 +7749,9 @@ void rhi_gl_prepare_frame(void)
 typedef struct
 {
    gl_renderer *owner;
-   gl_texture images[4];
+   gl_texture images[3];
+   gl_texture stencil;
+   GLHistoryTile *tiles[128];
    GLuint read_fbo, draw_fbo;
    gl_draw_config config;
    uint8_t sync[sizeof(((gl_renderer *)0)->vram_sync)];
@@ -7686,8 +7777,10 @@ void rhi_gl_memory_snapshot_free(void *snapshot)
    unsigned i;
    if (!state)
       return;
-   for (i = 0; i < 4; i++)
-      glDeleteTextures(1, &state->images[i].id);
+   for (i = 0; i < 128; i++) gl_history_release(state->owner, state->tiles[i]);
+   if (!--state->owner->history_users) gl_history_finish(state->owner);
+   for (i = 0; i < 3; i++) glDeleteTextures(1, &state->images[i].id);
+   glDeleteTextures(1, &state->stencil.id);
    glDeleteFramebuffers(1, &state->read_fbo);
    glDeleteFramebuffers(1, &state->draw_fbo);
    free(state);
@@ -7698,18 +7791,17 @@ static void gl_snapshot_sources(gl_renderer *renderer, gl_texture **images)
    images[0] = &renderer->fb_texture;
    images[1] = &renderer->fb_out;
    images[2] = &renderer->palette_texture;
-   images[3] = &renderer->fb_out_depth;
 }
 
 size_t rhi_gl_memory_snapshot_size(void)
 {
-   gl_texture *images[4];
+   gl_texture *images[3];
    size_t bytes = sizeof(GLMemorySnapshot);
    unsigned i;
    if (!rhi_gl_memory_snapshot_supported())
       return 0;
    gl_snapshot_sources(static_renderer.state_data, images);
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 3; i++)
    {
       unsigned pixel_bytes;
       switch (images[i]->internal_format)
@@ -7722,13 +7814,13 @@ size_t rhi_gl_memory_snapshot_size(void)
       }
       bytes += (size_t)images[i]->width * images[i]->height * pixel_bytes;
    }
-   return bytes;
+   return bytes + (size_t)images[1]->width * images[1]->height * 9 / 8;
 }
 
 void *rhi_gl_memory_snapshot_create(void)
 {
    GLMemorySnapshot *state;
-   gl_texture *sources[4];
+   gl_texture *sources[3];
    GLint texture;
    unsigned i;
    if (!rhi_gl_memory_snapshot_supported())
@@ -7737,15 +7829,26 @@ void *rhi_gl_memory_snapshot_create(void)
    if (!state)
       return NULL;
    state->owner = static_renderer.state_data;
+   state->owner->history_users++;
    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
    gl_snapshot_sources(state->owner, sources);
-   for (i = 0; i < 4; i++)
-      if (!gl_texture_init(&state->images[i], sources[i]->width,
-               sources[i]->height, sources[i]->internal_format))
-         break;
+   state->images[1] = *sources[1]; state->images[1].id = 0;
+   for (i = 0; i < 3; i++)
+      if (i != 1 && !gl_texture_init(&state->images[i], sources[i]->width,
+               sources[i]->height, sources[i]->internal_format)) break;
    glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
-   if (i == 4)
+   if (i == 3)
    {
+      if ((!state->owner->history_stencil_scratch.id &&
+            !gl_texture_init(&state->owner->history_stencil_scratch,
+               sources[1]->width, sources[1]->height, GL_R8)) ||
+          !gl_texture_init(&state->stencil, sources[1]->width / 8, sources[1]->height, GL_R8))
+      {
+         glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+         rhi_gl_memory_snapshot_free(state);
+         return NULL;
+      }
+      glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
       glGenFramebuffers(1, &state->read_fbo);
       glGenFramebuffers(1, &state->draw_fbo);
       if (state->read_fbo && state->draw_fbo && glGetError() == GL_NO_ERROR)
@@ -7759,12 +7862,12 @@ bool rhi_gl_memory_snapshot_matches(void *snapshot)
 {
    GLMemorySnapshot *state = (GLMemorySnapshot *)snapshot;
    gl_renderer *renderer = static_renderer.state_data;
-   gl_texture *sources[4];
+   gl_texture *sources[3];
    unsigned i;
    if (!state || !rhi_gl_memory_snapshot_supported() || state->owner != renderer)
       return false;
    gl_snapshot_sources(renderer, sources);
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 3; i++)
       if (state->images[i].width != sources[i]->width ||
           state->images[i].height != sources[i]->height ||
           state->images[i].internal_format != sources[i]->internal_format)
@@ -7789,65 +7892,200 @@ bool rhi_gl_memory_snapshot_prepare(void *snapshot)
    return true;
 }
 
+static bool gl_checkpoint_stencil(GLMemorySnapshot *state, bool load)
+{
+   gl_renderer *renderer = state->owner;
+   gl_draw_buffer *buffer = renderer->image_load_buffer;
+   gl_image_load_vertex quad[4] = {{{0,0}},{{1024,0}},{{0,512}},{{1024,512}}};
+   const struct gl_uniform_map *uniforms;
+   GLint program, vao, array_buffer, active_texture, texture, viewport[4];
+   GLint func, ref, value_mask, write_mask, fail, zfail, zpass, clear_stencil;
+   GLfloat clear_color[4];
+   GLboolean blend, depth, stencil, color_mask[4], depth_mask;
+   GLenum color = GL_COLOR_ATTACHMENT0;
+   bool okay;
+   if (!buffer || !buffer->program || !buffer->map || !gl_draw_buffer_is_empty(buffer))
+      return false;
+   uniforms = &buffer->program->uniforms;
+   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &array_buffer);
+   glGetIntegerv(GL_ACTIVE_TEXTURE, &active_texture);
+   glGetIntegerv(GL_VIEWPORT, viewport);
+   glGetIntegerv(GL_STENCIL_FUNC, &func);
+   glGetIntegerv(GL_STENCIL_REF, &ref);
+   glGetIntegerv(GL_STENCIL_VALUE_MASK, &value_mask);
+   glGetIntegerv(GL_STENCIL_WRITEMASK, &write_mask);
+   glGetIntegerv(GL_STENCIL_FAIL, &fail);
+   glGetIntegerv(GL_STENCIL_PASS_DEPTH_FAIL, &zfail);
+   glGetIntegerv(GL_STENCIL_PASS_DEPTH_PASS, &zpass);
+   glGetIntegerv(GL_STENCIL_CLEAR_VALUE, &clear_stencil);
+   glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_color);
+   glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
+   glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+   glActiveTexture(GL_TEXTURE0);
+   glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+   blend = glIsEnabled(GL_BLEND);
+   depth = glIsEnabled(GL_DEPTH_TEST);
+   stencil = glIsEnabled(GL_STENCIL_TEST);
+   glDisable(GL_BLEND);
+   glDisable(GL_DEPTH_TEST);
+   glEnable(GL_STENCIL_TEST);
+   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
+   glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+         GL_TEXTURE_2D, renderer->fb_out_depth.id, 0);
+   glUseProgram(buffer->program->id);
+   glUniform1i(gl_uniform_map_get(uniforms, "fb_texture"), 0);
+   glViewport(0, 0, renderer->fb_out.width, renderer->fb_out.height);
+   if (load)
+   {
+      GLenum none = GL_NONE;
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+      glDrawBuffers(1, &none);
+      glStencilMask(0xff);
+      glClearStencil(0);
+      glDepthMask(GL_TRUE);
+      glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+      glStencilMask(1);
+      glStencilFunc(GL_ALWAYS, 1, 1);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+      glBindTexture(GL_TEXTURE_2D, state->stencil.id);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 5);
+   }
+   else
+   {
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D, renderer->history_stencil_scratch.id, 0);
+      glDrawBuffers(1, &color);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      glStencilMask(0);
+      glStencilFunc(GL_EQUAL, 1, 1);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+      glClearColor(0, 0, 0, 0);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glBindTexture(GL_TEXTURE_2D, 0);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 3);
+      gl_draw_buffer_push_slice(buffer, quad, 4, sizeof(gl_image_load_vertex));
+      gl_draw_buffer_draw(buffer, GL_TRIANGLE_STRIP);
+      glDisable(GL_STENCIL_TEST);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state->stencil.id, 0);
+      glViewport(0, 0, state->stencil.width, state->stencil.height);
+      glBindTexture(GL_TEXTURE_2D, renderer->history_stencil_scratch.id);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 4);
+   }
+   if (!load || !getenv("HISTORY_TEST_SKIP_STENCIL"))
+   {
+      gl_draw_buffer_push_slice(buffer, quad, 4, sizeof(gl_image_load_vertex));
+      gl_draw_buffer_draw(buffer, GL_TRIANGLE_STRIP);
+   }
+   else if (log_cb) log_cb(RETRO_LOG_INFO, "[history test] skipped stencil reconstruction\n");
+   okay = glGetError() == GL_NO_ERROR;
+   glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 0);
+   glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+   glActiveTexture((GLenum)active_texture);
+   glColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
+   glDepthMask(depth_mask);
+   glClearColor(clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
+   glClearStencil(clear_stencil);
+   glStencilMask((GLuint)write_mask);
+   glStencilFunc((GLenum)func, ref, (GLuint)value_mask);
+   glStencilOp((GLenum)fail, (GLenum)zfail, (GLenum)zpass);
+   glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+   glUseProgram((GLuint)program);
+   glBindVertexArray((GLuint)vao);
+   glBindBuffer(GL_ARRAY_BUFFER, (GLuint)array_buffer);
+   if (blend) glEnable(GL_BLEND);
+   if (depth) glEnable(GL_DEPTH_TEST);
+   if (!stencil) glDisable(GL_STENCIL_TEST);
+   return okay;
+}
+
+static bool gl_history_copy_image(GLMemorySnapshot *state, gl_texture *source,
+      gl_texture *target, unsigned sx, unsigned sy, unsigned tx, unsigned ty,
+      unsigned width, unsigned height)
+{
+   GLenum color = GL_COLOR_ATTACHMENT0;
+   if (gl_caps.fp_glCopyImageSubData)
+      gl_caps.fp_glCopyImageSubData(source->id, GL_TEXTURE_2D, 0, sx, sy, 0,
+            target->id, GL_TEXTURE_2D, 0, tx, ty, 0, width, height, 1);
+   else
+   {
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, state->read_fbo);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source->id, 0);
+      glReadBuffer(color);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->id, 0);
+      glDrawBuffers(1, &color);
+      if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+          glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+      gl_caps.fp_glBlitFramebuffer(sx, sy, sx + width, sy + height,
+            tx, ty, tx + width, ty + height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+   }
+   return glGetError() == GL_NO_ERROR;
+}
+
 static bool gl_checkpoint_copy(GLMemorySnapshot *state, bool load)
 {
    gl_renderer *renderer = static_renderer.state_data;
-   gl_texture *live[4];
-   GLint read_fbo, draw_fbo;
+   GLHistoryTile *next[128] = {0};
+   gl_texture *live[3];
+   GLint read_fbo, draw_fbo, texture;
    GLboolean scissor;
-   unsigned i;
+   unsigned i, factor;
    bool okay = true;
-   if (!rhi_gl_memory_snapshot_prepare(state))
-      return false;
+   if (!rhi_gl_memory_snapshot_prepare(state)) return false;
    gl_snapshot_sources(renderer, live);
    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo);
+   glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
    scissor = glIsEnabled(GL_SCISSOR_TEST);
    glDisable(GL_SCISSOR_TEST);
-   for (i = 0; i < 4; i++)
+   factor = renderer->internal_upscaling;
+   if (!load)
+      for (i = 0; i < 128; i++)
+      {
+         GLHistoryTile *tile = renderer->history_current[i];
+         if (tile && !renderer->history_dirty[i]) { tile->refs++; next[i] = tile; }
+         else if (!(next[i] = gl_history_allocate(renderer))) { okay = false; break; }
+      }
+   for (i = 0; okay && i < 128; i++)
    {
-      gl_texture *source = load ? &state->images[i] : live[i];
-      gl_texture *target = load ? live[i] : &state->images[i];
-      if (gl_caps.fp_glCopyImageSubData)
-         gl_caps.fp_glCopyImageSubData(source->id, GL_TEXTURE_2D, 0, 0, 0, 0,
-               target->id, GL_TEXTURE_2D, 0, 0, 0, 0,
-               (GLsizei)source->width, (GLsizei)source->height, 1);
-      else
+      unsigned x = (i & 15) * 64 * factor, y = (i >> 4) * 64 * factor;
+      GLHistoryTile *tile = load ? state->tiles[i] : next[i];
+      if (!tile) { okay = false; break; }
+      if (tile != renderer->history_current[i] || renderer->history_dirty[i])
       {
-         GLenum attachment = i == 3 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0;
-         GLenum buffer = i == 3 ? GL_NONE : GL_COLOR_ATTACHMENT0;
-         GLbitfield mask = i == 3 ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT;
-         glBindFramebuffer(GL_READ_FRAMEBUFFER, state->read_fbo);
-         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
-         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, source->id, 0);
-         glReadBuffer(buffer);
-         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, target->id, 0);
-         glDrawBuffers(1, &buffer);
-         if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
-             glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-         {
-            okay = false;
-            break;
-         }
-         gl_caps.fp_glBlitFramebuffer(0, 0, source->width, source->height,
-               0, 0, target->width, target->height, mask, GL_NEAREST);
+         okay = gl_history_copy_image(state, load ? &tile->image : live[1],
+               load ? live[1] : &tile->image, load ? 0 : x, load ? 0 : y,
+               load ? x : 0, load ? y : 0, 64 * factor, 64 * factor);
+         renderer->history_copied++;
       }
-      if (glGetError() != GL_NO_ERROR)
-      {
-         okay = false;
-         break;
-      }
+      else renderer->history_shared++;
    }
+   for (i = 0; okay && i < 3; i += 2)
+      okay = gl_history_copy_image(state, load ? &state->images[i] : live[i],
+            load ? live[i] : &state->images[i], 0, 0, 0, 0, live[i]->width, live[i]->height);
+   if (okay) okay = gl_checkpoint_stencil(state, load);
+   if (okay)
+      for (i = 0; i < 128; i++)
+      {
+         GLHistoryTile *tile = load ? state->tiles[i] : next[i];
+         if (!load) { gl_history_release(renderer, state->tiles[i]); state->tiles[i] = tile; next[i] = NULL; }
+         gl_history_release(renderer, renderer->history_current[i]);
+         renderer->history_current[i] = tile;
+         tile->refs++;
+         renderer->history_dirty[i] = false;
+      }
+   for (i = 0; i < 128; i++) gl_history_release(renderer, next[i]);
+   glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fbo);
    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw_fbo);
-   if (scissor)
-      glEnable(GL_SCISSOR_TEST);
-   if (!okay)
-      return false;
+   if (scissor) glEnable(GL_SCISSOR_TEST);
+   if (!okay) return false;
    if (load)
    {
       renderer->config = state->config;
@@ -7873,8 +8111,8 @@ static bool gl_checkpoint_copy(GLMemorySnapshot *state, bool load)
       state->palette_saved = renderer->palette_cache_saved;
       state->analog_phase = renderer->analog_phase;
       state->filter = renderer->filter_type;
-      state->color_policy = (int)psx_internal_color_mode;
-      state->dither_policy = (int)psx_gpu_dither_mode;
+      state->color_policy = psx_internal_color_mode;
+      state->dither_policy = psx_gpu_dither_mode;
       state->captured = true;
    }
    return true;

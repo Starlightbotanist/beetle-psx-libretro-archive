@@ -58,6 +58,17 @@
  * because it's used only inside this translation unit. */
 static void texel_put(uint32_t x, uint32_t y, uint16_t v);
 
+static uint8_t checkpoint_dirty[16384];
+static bool checkpoint_tracking;
+static void checkpoint_mark_range(size_t position, size_t count)
+{
+   size_t first, last;
+   if (!checkpoint_tracking || !count) return;
+   first = position / 8192;
+   last = (position + count - 1) / 8192;
+   if (last < sizeof(checkpoint_dirty)) memset(checkpoint_dirty + first, 1, last - first + 1);
+}
+#include "history_pages.h"
 #include "gpu_common.h"
 
 #include "gpu_polygon.c"
@@ -574,6 +585,7 @@ static void Command_FBFill(PS_GPU* gpu, const uint32_t *cb)
             uint16_t       *row     = &GPU.vram[(uint32_t)d_y << 10];
             const int32_t   to_wrap = 1024 - destX; /* pixels before x hits 1024 */
             const int32_t   contig  = (width < to_wrap) ? width : to_wrap;
+            checkpoint_mark_range((size_t)d_y * 1024 + destX, contig);
 #if defined(__SSE2__)
             const __m128i   splat   = _mm_set1_epi16((short)fill_value);
 
@@ -1233,6 +1245,12 @@ static bool gpu_vram_writable(void)
 
 void GPU_MemorySnapshotTrim(void)
 {
+   history_pages_free(&history_current);
+   checkpoint_tracking = false;
+   if (history_page_peak && log_cb)
+      log_cb(RETRO_LOG_INFO, "[SW history] peak_bytes=%llu live_bytes=%llu solid_pages=%llu\n",
+            (unsigned long long)history_page_peak, (unsigned long long)history_page_live,
+            (unsigned long long)history_solid_pages);
    if (vram_current && vram_current->refs != 1)
       return;
    if (vram_current)
@@ -1312,6 +1330,7 @@ typedef struct
 {
    uint16_t *pixels;
    VRAMBuffer *buffer;
+   HistoryPages pages;
    size_t bytes;
    uint8_t shift;
    enum rhi_renderer_type type;
@@ -1341,7 +1360,8 @@ size_t GPU_MemorySnapshotSize(void)
          return 0;
    }
    return sizeof(GPUMemorySnapshot) + hardware +
-         ((size_t)1024 * 512 * sizeof(uint16_t) << (2 * GPU.upscale_shift));
+         (rhi_intf_is_type() == RHI_SOFTWARE && GPU.upscale_shift ?
+          ((size_t)1024 * 512 * sizeof(uint16_t) << (2 * GPU.upscale_shift)) : 0);
 }
 
 void GPU_MemorySnapshotFree(void *snapshot)
@@ -1352,6 +1372,7 @@ void GPU_MemorySnapshotFree(void *snapshot)
    rhi_intf_memory_snapshot_free(state->type, state->hardware);
    free(state->pixels);
    vram_buffer_release(state->buffer);
+   history_pages_free(&state->pages);
    free(state);
 }
 
@@ -1362,6 +1383,7 @@ void GPU_MemorySnapshotReleaseVRAM(void *snapshot)
       return;
    vram_buffer_release(state->buffer);
    state->buffer = NULL;
+   history_pages_free(&state->pages);
 }
 
 void *GPU_MemorySnapshotCreate(void)
@@ -1375,12 +1397,10 @@ void *GPU_MemorySnapshotCreate(void)
    state->shift = GPU.upscale_shift;
    state->type = rhi_intf_is_type();
    state->bytes = (size_t)1024 * 512 * sizeof(uint16_t) << (2 * state->shift);
-   if (state->type != RHI_SOFTWARE || !state->shift)
-      state->pixels = (uint16_t *)malloc(state->bytes);
+
    if (state->type != RHI_SOFTWARE)
       state->hardware = rhi_intf_memory_snapshot_create();
-   if (((state->type != RHI_SOFTWARE || !state->shift) && !state->pixels) ||
-       (state->type != RHI_SOFTWARE && !state->hardware))
+   if (state->type != RHI_SOFTWARE && !state->hardware)
    {
       GPU_MemorySnapshotFree(state);
       return NULL;
@@ -1405,21 +1425,10 @@ bool GPU_MemorySnapshotSave(void *snapshot)
       return false;
    if (state->type == RHI_SOFTWARE && state->shift)
    {
-      if (!vram_spare && state->buffer && state->buffer != vram_current &&
-          state->buffer->refs == 1)
-      {
-         state->buffer->refs = 0;
-         vram_spare = state->buffer;
-         state->buffer = NULL;
-      }
-      if (!vram_share_current(state->bytes))
-         return false;
-      vram_current->refs++;
-      vram_buffer_release(state->buffer);
-      state->buffer = vram_current;
+      if (!checkpoint_tracking) { memset(checkpoint_dirty, 1, sizeof(checkpoint_dirty)); checkpoint_tracking = true; }
+      if (!history_pages_save(&state->pages, GPU.vram, state->bytes)) return false;
    }
-   else
-      memcpy(state->pixels, GPU.vram, state->bytes);
+
    return true;
 }
 
@@ -3663,7 +3672,9 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
 
    if (load && ret && memory_snapshot_load)
    {
-      if (memory_snapshot_load->buffer)
+      if (memory_snapshot_load->pages.count)
+         history_pages_load(&memory_snapshot_load->pages, GPU.vram);
+      else if (memory_snapshot_load->buffer)
       {
          VRAMBuffer *old = vram_current;
          vram_current = memory_snapshot_load->buffer;
@@ -3671,7 +3682,7 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
          GPU.vram = vram_current->pixels;
          vram_buffer_release(old);
       }
-      else
+      else if (memory_snapshot_load->pixels)
          memcpy(GPU.vram, memory_snapshot_load->pixels, memory_snapshot_load->bytes);
       if (GPU.upscale_shift > 0)
          vram_new = NULL;

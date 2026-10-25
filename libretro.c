@@ -7599,10 +7599,13 @@ typedef struct MemoryCheckpoint
    void *gpu;
    void *pgxp;
    bool captured;
+   size_t data_size, data_capacity;
 } MemoryCheckpoint;
 
 static MemoryCheckpoint *memory_checkpoints;
 static MemoryCheckpoint memory_staging;
+static uint8_t *memory_cpu_spare;
+static size_t memory_cpu_spare_capacity;
 static bool memory_restoring;
 
 static void memory_checkpoint_discard(MemoryCheckpoint *state)
@@ -7614,6 +7617,7 @@ static void memory_checkpoint_discard(MemoryCheckpoint *state)
    state->pgxp = NULL;
    state->data = NULL;
    state->captured = false;
+   state->data_size = state->data_capacity = 0;
 }
 
 void retro_clear_memory_snapshots(void)
@@ -7623,10 +7627,15 @@ void retro_clear_memory_snapshots(void)
    for (state = memory_checkpoints; state; state = state->next)
       memory_checkpoint_discard(state);
    memory_checkpoint_discard(&memory_staging);
+   free(memory_cpu_spare); memory_cpu_spare = NULL; memory_cpu_spare_capacity = 0;
    GPU_MemorySnapshotTrim();
 }
 
-#define MEMORY_CHECKPOINT_BUDGET ((size_t)256 * 1024 * 1024)
+#if SIZE_MAX > UINT32_MAX
+#define MEMORY_CHECKPOINT_BUDGET ((size_t)4096 * 1024 * 1024)
+#else
+#define MEMORY_CHECKPOINT_BUDGET ((size_t)2048 * 1024 * 1024)
+#endif
 
 static size_t memory_checkpoint_capacity(void)
 {
@@ -7659,12 +7668,16 @@ static void *memory_checkpoint_create(void)
    MemoryCheckpoint *state = (MemoryCheckpoint *)calloc(1, sizeof(*state));
    if (state)
    {
-      state->data = memory_staging.data;
+      state->data = memory_cpu_spare;
+      state->data_capacity = memory_cpu_spare_capacity;
+      memory_cpu_spare = NULL; memory_cpu_spare_capacity = 0;
       state->gpu = memory_staging.gpu;
       state->pgxp = memory_staging.pgxp;
       GPU_MemorySnapshotReleaseVRAM(state->gpu);
       PGXP_StateDiscard(state->pgxp);
-      memset(&memory_staging, 0, sizeof(memory_staging));
+      { uint8_t *scratch = memory_staging.data;
+        memset(&memory_staging, 0, sizeof(memory_staging));
+        memory_staging.data = scratch; }
       state->next = memory_checkpoints;
       memory_checkpoints = state;
    }
@@ -7682,10 +7695,19 @@ static void memory_checkpoint_release(void *checkpoint)
    *link = state->next;
    if (memory_checkpoints && state->gpu && state->data)
    {
+      uint8_t *scratch = memory_staging.data;
+      memory_staging.data = NULL;
       memory_checkpoint_discard(&memory_staging);
+      memory_staging.data = scratch;
       memory_staging.gpu = state->gpu;
       memory_staging.pgxp = state->pgxp;
-      memory_staging.data = state->data;
+      if (state->data_capacity >= memory_cpu_spare_capacity)
+      {
+         free(memory_cpu_spare);
+         memory_cpu_spare = state->data;
+         memory_cpu_spare_capacity = state->data_capacity;
+      }
+      else free(state->data);
       GPU_MemorySnapshotReleaseVRAM(memory_staging.gpu);
       PGXP_StateDiscard(memory_staging.pgxp);
       memory_staging.captured = false;
@@ -7696,6 +7718,7 @@ static void memory_checkpoint_release(void *checkpoint)
    if (!memory_checkpoints)
    {
       memory_checkpoint_discard(&memory_staging);
+      free(memory_cpu_spare); memory_cpu_spare = NULL; memory_cpu_spare_capacity = 0;
       GPU_MemorySnapshotTrim();
    }
 }
@@ -7711,7 +7734,8 @@ static bool memory_checkpoint_save(void *checkpoint)
 {
    MemoryCheckpoint *state = (MemoryCheckpoint *)checkpoint;
    StateMem st;
-   uint8_t *old_data;
+   uint8_t *next_data = NULL;
+   size_t capacity;
    void *old_gpu, *old_pgxp;
    MemoryCheckpoint *current;
    size_t allocated = 1;
@@ -7752,14 +7776,29 @@ static bool memory_checkpoint_save(void *checkpoint)
    if (!memory_staging.captured || !GPU_MemorySnapshotSave(memory_staging.gpu) ||
        (memory_staging.pgxp && !PGXP_StateSave(memory_staging.pgxp)))
       return false;
-   old_data = state->data;
+   capacity = (st.len + 65535) & ~(size_t)65535;
+   if (state->data_capacity < capacity)
+   {
+      next_data = (uint8_t *)malloc(capacity);
+      if (!next_data) return false;
+      free(state->data);
+      state->data = next_data;
+      state->data_capacity = capacity;
+   }
+   memcpy(state->data, memory_staging.data, st.len);
+   state->data_size = st.len;
+   { static size_t peak;
+     size_t bytes = DEFAULT_STATE_SIZE + memory_cpu_spare_capacity;
+     MemoryCheckpoint *entry;
+     for (entry = memory_checkpoints; entry; entry = entry->next) bytes += entry->data_capacity;
+     if (bytes > peak) { peak = bytes; if (log_cb) log_cb(RETRO_LOG_INFO,
+           "[CPU history] peak_bytes=%llu state_bytes=%u\n", (unsigned long long)peak, st.len); }
+   }
    old_gpu = state->gpu;
    old_pgxp = state->pgxp;
-   state->data = memory_staging.data;
    state->gpu = memory_staging.gpu;
    state->pgxp = memory_staging.pgxp;
    state->captured = true;
-   memory_staging.data = old_data;
    memory_staging.gpu = old_gpu;
    memory_staging.pgxp = old_pgxp;
    memory_staging.captured = false;
@@ -7778,7 +7817,7 @@ static bool memory_checkpoint_load(const void *checkpoint)
       return false;
    memset(&st, 0, sizeof(st));
    st.data = state->data;
-   st.len = DEFAULT_STATE_SIZE;
+   st.len = state->data_size;
    st.fixed = true;
    PGXP_GTE_InvalidateFogRing();
    GPU_MemorySnapshotSelect(state->gpu);
