@@ -14,6 +14,7 @@
 
 #include "mednafen/mednafen.h"
 #include "mednafen/psx/gpu.h"
+#include "libretro_cbs.h"
 #include "libretro.h"
 #include "libretro_options.h"
 
@@ -42,6 +43,7 @@ extern int   psx_hdr_shoulder;
 extern uint16_t psx_hdr_panel_xy[8];
 extern int   psx_hdr_sdr_eotf;
 extern int   psx_hdr_overbright_hot;
+extern enum dither_mode psx_gpu_dither_mode;
 extern unsigned int psx_pgxp_mode;
 extern int   psx_pgxp_color;   /* PGXP precise colour: vertex colour may exceed 1.0 on fp16 */
 extern int   psx_src_primaries;
@@ -5670,6 +5672,8 @@ static void gl_renderer_free(gl_renderer *renderer)
    if (!renderer)
       return;
 
+   retro_clear_memory_snapshots();
+
    gl_dt_free();
 
    if (renderer->fb_out_fbo)
@@ -6209,6 +6213,7 @@ static bool retro_refresh_variables(gl_renderer *renderer)
          if (!gl_texture_init(&new_depth, w, h, GL_DEPTH24_STENCIL8))
             goto framebuffer_failed;
       }
+      retro_clear_memory_snapshots();
       glDeleteTextures(1, &renderer->fb_out.id);
       renderer->fb_out = new_out;
       renderer->fb_out_internal_format = texture_storage;
@@ -7549,6 +7554,8 @@ void rhi_gl_refresh_variables(void)
    gl_renderer* renderer = NULL;
    bool reconfigure_frontend;
 
+   if (retro_is_speculative())
+      return;
    if (!static_renderer.inited)
       return;
 
@@ -7584,6 +7591,27 @@ void rhi_gl_refresh_variables(void)
          log_cb(RETRO_LOG_DEBUG, "Try resetting to enable the new configuration\n");
       }
    }
+}
+
+static void gl_prepare_draw_state(gl_renderer *renderer)
+{
+   /* In case we're upscaling we need to increase the line width
+    * proportionally */
+   glLineWidth((GLfloat)renderer->internal_upscaling);
+   glEnable(GL_SCISSOR_TEST);
+   glEnable(GL_DEPTH_TEST);
+   glDepthFunc(GL_LEQUAL);
+   /* Used for PSX GPU command blending */
+   glBlendColor(0.25, 0.25, 0.25, 0.5);
+
+   apply_scissor(renderer);
+
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, renderer->fb_texture.id);
+   glActiveTexture(GL_TEXTURE3);
+   glBindTexture(GL_TEXTURE_2D, renderer->fb_feedback_texture.id ?
+         renderer->fb_feedback_texture.id : renderer->fb_texture.id);
+   glActiveTexture(GL_TEXTURE0);
 }
 
 void rhi_gl_prepare_frame(void)
@@ -7626,23 +7654,241 @@ void rhi_gl_prepare_frame(void)
       gl_normalize_inherited_state();
    }
 
-   /* In case we're upscaling we need to increase the line width
-    * proportionally */
-   glLineWidth((GLfloat)renderer->internal_upscaling);
-   glEnable(GL_SCISSOR_TEST);
-   glEnable(GL_DEPTH_TEST);
-   glDepthFunc(GL_LEQUAL);
-   /* Used for PSX GPU command blending */
-   glBlendColor(0.25, 0.25, 0.25, 0.5);
+   gl_prepare_draw_state(renderer);
+}
 
-   apply_scissor(renderer);
+typedef struct
+{
+   gl_renderer *owner;
+   gl_texture images[4];
+   GLuint read_fbo, draw_fbo;
+   gl_draw_config config;
+   uint8_t sync[sizeof(((gl_renderer *)0)->vram_sync)];
+   uint16_t palette_x, palette_y;
+   uint8_t palette_depth;
+   bool palette_gpu_written, palette_valid, palette_saved, captured;
+   uint8_t filter;
+   int color_policy, dither_policy;
+   double analog_phase;
+} GLMemorySnapshot;
 
-   glActiveTexture(GL_TEXTURE0);
-   glBindTexture(GL_TEXTURE_2D, renderer->fb_texture.id);
-   glActiveTexture(GL_TEXTURE3);
-   glBindTexture(GL_TEXTURE_2D, renderer->fb_feedback_texture.id ?
-         renderer->fb_feedback_texture.id : renderer->fb_texture.id);
-   glActiveTexture(GL_TEXTURE0);
+bool rhi_gl_memory_snapshot_supported(void)
+{
+   gl_renderer *renderer = static_renderer.state_data;
+   return static_renderer.state != GL_STATE_INVALID && renderer &&
+      !renderer->texture_tracking_enabled &&
+      (gl_caps.fp_glCopyImageSubData || gl_caps.fp_glBlitFramebuffer);
+}
+
+void rhi_gl_memory_snapshot_free(void *snapshot)
+{
+   GLMemorySnapshot *state = (GLMemorySnapshot *)snapshot;
+   unsigned i;
+   if (!state)
+      return;
+   for (i = 0; i < 4; i++)
+      glDeleteTextures(1, &state->images[i].id);
+   glDeleteFramebuffers(1, &state->read_fbo);
+   glDeleteFramebuffers(1, &state->draw_fbo);
+   free(state);
+}
+
+static void gl_snapshot_sources(gl_renderer *renderer, gl_texture **images)
+{
+   images[0] = &renderer->fb_texture;
+   images[1] = &renderer->fb_out;
+   images[2] = &renderer->palette_texture;
+   images[3] = &renderer->fb_out_depth;
+}
+
+size_t rhi_gl_memory_snapshot_size(void)
+{
+   gl_texture *images[4];
+   size_t bytes = sizeof(GLMemorySnapshot);
+   unsigned i;
+   if (!rhi_gl_memory_snapshot_supported())
+      return 0;
+   gl_snapshot_sources(static_renderer.state_data, images);
+   for (i = 0; i < 4; i++)
+   {
+      unsigned pixel_bytes;
+      switch (images[i]->internal_format)
+      {
+         case GL_RGB5_A1: pixel_bytes = 2; break;
+         case GL_RGBA8:
+         case GL_DEPTH24_STENCIL8: pixel_bytes = 4; break;
+         case GL_RGBA16F: pixel_bytes = 8; break;
+         default: return 0;
+      }
+      bytes += (size_t)images[i]->width * images[i]->height * pixel_bytes;
+   }
+   return bytes;
+}
+
+void *rhi_gl_memory_snapshot_create(void)
+{
+   GLMemorySnapshot *state;
+   gl_texture *sources[4];
+   GLint texture;
+   unsigned i;
+   if (!rhi_gl_memory_snapshot_supported())
+      return NULL;
+   state = (GLMemorySnapshot *)calloc(1, sizeof(*state));
+   if (!state)
+      return NULL;
+   state->owner = static_renderer.state_data;
+   glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+   gl_snapshot_sources(state->owner, sources);
+   for (i = 0; i < 4; i++)
+      if (!gl_texture_init(&state->images[i], sources[i]->width,
+               sources[i]->height, sources[i]->internal_format))
+         break;
+   glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+   if (i == 4)
+   {
+      glGenFramebuffers(1, &state->read_fbo);
+      glGenFramebuffers(1, &state->draw_fbo);
+      if (state->read_fbo && state->draw_fbo && glGetError() == GL_NO_ERROR)
+         return state;
+   }
+   rhi_gl_memory_snapshot_free(state);
+   return NULL;
+}
+
+bool rhi_gl_memory_snapshot_matches(void *snapshot)
+{
+   GLMemorySnapshot *state = (GLMemorySnapshot *)snapshot;
+   gl_renderer *renderer = static_renderer.state_data;
+   gl_texture *sources[4];
+   unsigned i;
+   if (!state || !rhi_gl_memory_snapshot_supported() || state->owner != renderer)
+      return false;
+   gl_snapshot_sources(renderer, sources);
+   for (i = 0; i < 4; i++)
+      if (state->images[i].width != sources[i]->width ||
+          state->images[i].height != sources[i]->height ||
+          state->images[i].internal_format != sources[i]->internal_format)
+         return false;
+   return !state->captured || (state->filter == renderer->filter_type &&
+         state->color_policy == (int)psx_internal_color_mode &&
+         state->dither_policy == (int)psx_gpu_dither_mode);
+}
+
+bool rhi_gl_memory_snapshot_prepare(void *snapshot)
+{
+   gl_renderer *renderer = static_renderer.state_data;
+   if (!rhi_gl_memory_snapshot_matches(snapshot))
+      return false;
+   if (!gl_draw_buffer_is_empty(renderer->command_buffer))
+   {
+      gl_normalize_inherited_state();
+      gl_prepare_draw_state(renderer);
+      gl_renderer_draw(renderer);
+      cleanup_gl_state();
+   }
+   return true;
+}
+
+static bool gl_checkpoint_copy(GLMemorySnapshot *state, bool load)
+{
+   gl_renderer *renderer = static_renderer.state_data;
+   gl_texture *live[4];
+   GLint read_fbo, draw_fbo;
+   GLboolean scissor;
+   unsigned i;
+   bool okay = true;
+   if (!rhi_gl_memory_snapshot_prepare(state))
+      return false;
+   gl_snapshot_sources(renderer, live);
+   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
+   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo);
+   scissor = glIsEnabled(GL_SCISSOR_TEST);
+   glDisable(GL_SCISSOR_TEST);
+   for (i = 0; i < 4; i++)
+   {
+      gl_texture *source = load ? &state->images[i] : live[i];
+      gl_texture *target = load ? live[i] : &state->images[i];
+      if (gl_caps.fp_glCopyImageSubData)
+         gl_caps.fp_glCopyImageSubData(source->id, GL_TEXTURE_2D, 0, 0, 0, 0,
+               target->id, GL_TEXTURE_2D, 0, 0, 0, 0,
+               (GLsizei)source->width, (GLsizei)source->height, 1);
+      else
+      {
+         GLenum attachment = i == 3 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0;
+         GLenum buffer = i == 3 ? GL_NONE : GL_COLOR_ATTACHMENT0;
+         GLbitfield mask = i == 3 ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT;
+         glBindFramebuffer(GL_READ_FRAMEBUFFER, state->read_fbo);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, source->id, 0);
+         glReadBuffer(buffer);
+         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
+         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, target->id, 0);
+         glDrawBuffers(1, &buffer);
+         if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+             glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+         {
+            okay = false;
+            break;
+         }
+         gl_caps.fp_glBlitFramebuffer(0, 0, source->width, source->height,
+               0, 0, target->width, target->height, mask, GL_NEAREST);
+      }
+      if (glGetError() != GL_NO_ERROR)
+      {
+         okay = false;
+         break;
+      }
+   }
+   glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fbo);
+   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw_fbo);
+   if (scissor)
+      glEnable(GL_SCISSOR_TEST);
+   if (!okay)
+      return false;
+   if (load)
+   {
+      renderer->config = state->config;
+      memcpy(&renderer->vram_sync, state->sync, sizeof(state->sync));
+      gl_vram_sync_invalidate_scaled(renderer);
+      renderer->palette_cache_x = state->palette_x;
+      renderer->palette_cache_y = state->palette_y;
+      renderer->palette_cache_depth = state->palette_depth;
+      renderer->palette_cache_gpu_written = state->palette_gpu_written;
+      renderer->palette_cache_valid = state->palette_valid;
+      renderer->palette_cache_saved = state->palette_saved;
+      renderer->analog_phase = state->analog_phase;
+   }
+   else
+   {
+      state->config = renderer->config;
+      memcpy(state->sync, &renderer->vram_sync, sizeof(state->sync));
+      state->palette_x = renderer->palette_cache_x;
+      state->palette_y = renderer->palette_cache_y;
+      state->palette_depth = renderer->palette_cache_depth;
+      state->palette_gpu_written = renderer->palette_cache_gpu_written;
+      state->palette_valid = renderer->palette_cache_valid;
+      state->palette_saved = renderer->palette_cache_saved;
+      state->analog_phase = renderer->analog_phase;
+      state->filter = renderer->filter_type;
+      state->color_policy = (int)psx_internal_color_mode;
+      state->dither_policy = (int)psx_gpu_dither_mode;
+      state->captured = true;
+   }
+   return true;
+}
+
+bool rhi_gl_memory_snapshot_save(void *snapshot)
+{
+   return gl_checkpoint_copy((GLMemorySnapshot *)snapshot, false);
+}
+
+bool rhi_gl_memory_snapshot_load(void *snapshot)
+{
+   GLMemorySnapshot *state = (GLMemorySnapshot *)snapshot;
+   return state && state->captured && gl_checkpoint_copy(state, true);
 }
 
 static void compute_vram_framebuffer_dimensions(gl_renderer *renderer)

@@ -1,3 +1,4 @@
+#include "pgxp_state.h"
 /***************************************************************************
 *   Copyright (C) 2016 by iCatButler                                      *
 *                                                                         *
@@ -671,4 +672,18 @@ int PGXP_GetVertex(const uint32_t offset, const uint32_t* addr, OGLVertex* pOutp
 	}
 
 	return 1;
+}
+
+size_t PGXP_GPUStateSize(void)
+{
+	return sizeof(FIFO) + sizeof(CB) + sizeof(cacheMode) + sizeof(cacheGen);
+}
+
+void PGXP_GPUState(void *data, bool load)
+{
+	uint8_t *cursor = (uint8_t *)data;
+	PGXP_StateCopy(&cursor, &FIFO, sizeof(FIFO), load);
+	PGXP_StateCopy(&cursor, &CB, sizeof(CB), load);
+	PGXP_StateCopy(&cursor, &cacheMode, sizeof(cacheMode), load);
+	PGXP_StateCopy(&cursor, &cacheGen, sizeof(cacheGen), load);
 }

@@ -9,6 +9,7 @@ extern "C" {
 
 extern retro_video_refresh_t video_cb;
 extern retro_environment_t environ_cb;
+bool retro_is_speculative(void);
 
 #ifdef __cplusplus
 }

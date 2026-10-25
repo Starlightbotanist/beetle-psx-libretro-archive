@@ -10,6 +10,7 @@
 #include "mednafen/video/Deinterlacer.h"
 #endif
 #include <libretro.h>
+#include <retro_checkpoint.h>
 #include "mc_async.h"
 #include <streams/file_stream.h>
 #include <vfs/vfs_hybrid.h>
@@ -31,6 +32,7 @@ retro_input_state_t dbg_input_state_cb = 0;
 #include "mednafen/error.h"
 
 #include "pgxp/pgxp_main.h"
+#include "pgxp/pgxp_state.h"
 #include "pgxp/pgxp_gte.h"
 #include "rhi/hdr_display.h"
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN)
@@ -4553,6 +4555,14 @@ static void fallback_log(enum retro_log_level level, const char *fmt, ...)
    va_end(va);
 }
 
+static bool memory_checkpoint_supported(uint32_t max_live_states);
+static bool (RETRO_CALLCONV *checkpoint_is_speculative)(void);
+static void *memory_checkpoint_create(void);
+static bool memory_checkpoint_save(void *checkpoint);
+static bool memory_checkpoint_load(const void *checkpoint);
+static void memory_checkpoint_release(void *checkpoint);
+static bool memory_checkpoint_valid(const void *checkpoint);
+
 void retro_init(void)
 {
    VCD_Init();
@@ -4566,6 +4576,18 @@ void retro_init(void)
       log_cb = log.log;
    else
       log_cb = fallback_log;
+
+   {
+      struct retro_checkpoint_interface iface = {
+         RETRO_CHECKPOINT_INTERFACE_VERSION, sizeof(iface),
+         memory_checkpoint_supported, memory_checkpoint_create,
+         memory_checkpoint_save, memory_checkpoint_load,
+         memory_checkpoint_release, memory_checkpoint_valid, NULL
+      };
+      checkpoint_is_speculative = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_SET_CHECKPOINT_INTERFACE, &iface))
+         checkpoint_is_speculative = iface.is_speculative;
+   }
 
 #ifdef NEED_DEINTERLACER
    /* The deinterlacer is a static-storage struct, so all fields
@@ -6830,6 +6852,7 @@ static bool retro_set_system_av_info(void)
 void retro_run(void)
 {
    bool updated = false;
+   bool speculative = retro_is_speculative();
    static int32_t rects[MEDNAFEN_CORE_GEOMETRY_MAX_H];
    MDFN_Surface *frame_surf;
    EmulateSpecStruct spec = {0};
@@ -6855,18 +6878,20 @@ void retro_run(void)
     * while HDR is engaged. They feed the display quad's push constant, so
     * updating the globals here takes effect on the very next present. One
     * env_cb read, gated on psx_hdr_active. */
-   if (psx_hdr_active)
+   if (psx_hdr_active && !speculative)
       refresh_hdr_metadata();
 
    /* Apply any geometry change deferred from a previous frame's
     * check_variables before beginning this frame, so the frontend's
     * synchronous video-driver reinit runs between frames. */
-   rhi_intf_apply_pending_geometry();
+   if (!speculative)
+      rhi_intf_apply_pending_geometry();
 
    rhi_intf_prepare_frame();
 
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+   if (!speculative && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
    {
+      retro_clear_memory_snapshots();
       check_variables(false);
 
       /* Max width/height changed, need to call SET_SYSTEM_AV_INFO */
@@ -7567,6 +7592,212 @@ size_t retro_serialize_size(void)
    return DEFAULT_STATE_SIZE; // 16MB
 }
 
+typedef struct MemoryCheckpoint
+{
+   struct MemoryCheckpoint *next;
+   uint8_t *data;
+   void *gpu;
+   void *pgxp;
+   bool captured;
+} MemoryCheckpoint;
+
+static MemoryCheckpoint *memory_checkpoints;
+static MemoryCheckpoint memory_staging;
+static bool memory_restoring;
+
+static void memory_checkpoint_discard(MemoryCheckpoint *state)
+{
+   GPU_MemorySnapshotFree(state->gpu);
+   PGXP_StateFree(state->pgxp);
+   free(state->data);
+   state->gpu = NULL;
+   state->pgxp = NULL;
+   state->data = NULL;
+   state->captured = false;
+}
+
+void retro_clear_memory_snapshots(void)
+{
+   MemoryCheckpoint *state;
+   GPU_MemorySnapshotSelect(NULL);
+   for (state = memory_checkpoints; state; state = state->next)
+      memory_checkpoint_discard(state);
+   memory_checkpoint_discard(&memory_staging);
+   GPU_MemorySnapshotTrim();
+}
+
+#define MEMORY_CHECKPOINT_BUDGET ((size_t)256 * 1024 * 1024)
+
+static size_t memory_checkpoint_capacity(void)
+{
+   size_t gpu = GPU_MemorySnapshotSize();
+   size_t bytes, reserve = 0;
+   if (!gpu || (PGXP_GetModes() & PGXP_VERTEX_CACHE))
+      return 0;
+   bytes = DEFAULT_STATE_SIZE + gpu + sizeof(MemoryCheckpoint);
+   if (rhi_intf_is_type() == RHI_SOFTWARE)
+      reserve = 2 * gpu;
+   if (PGXP_enabled())
+   {
+      size_t pgxp = PGXP_StateSize();
+      bytes += pgxp;
+      reserve += pgxp;
+   }
+   if (reserve >= MEMORY_CHECKPOINT_BUDGET)
+      return 0;
+   return (MEMORY_CHECKPOINT_BUDGET - reserve) / bytes;
+}
+
+static bool memory_checkpoint_supported(uint32_t max_live_states)
+{
+   size_t capacity = memory_checkpoint_capacity();
+   return max_live_states && capacity > max_live_states;
+}
+
+static void *memory_checkpoint_create(void)
+{
+   MemoryCheckpoint *state = (MemoryCheckpoint *)calloc(1, sizeof(*state));
+   if (state)
+   {
+      state->data = memory_staging.data;
+      state->gpu = memory_staging.gpu;
+      state->pgxp = memory_staging.pgxp;
+      GPU_MemorySnapshotReleaseVRAM(state->gpu);
+      PGXP_StateDiscard(state->pgxp);
+      memset(&memory_staging, 0, sizeof(memory_staging));
+      state->next = memory_checkpoints;
+      memory_checkpoints = state;
+   }
+   return state;
+}
+
+static void memory_checkpoint_release(void *checkpoint)
+{
+   MemoryCheckpoint **link = &memory_checkpoints;
+   MemoryCheckpoint *state = (MemoryCheckpoint *)checkpoint;
+   while (*link && *link != state)
+      link = &(*link)->next;
+   if (!*link)
+      return;
+   *link = state->next;
+   if (memory_checkpoints && state->gpu && state->data)
+   {
+      memory_checkpoint_discard(&memory_staging);
+      memory_staging.gpu = state->gpu;
+      memory_staging.pgxp = state->pgxp;
+      memory_staging.data = state->data;
+      GPU_MemorySnapshotReleaseVRAM(memory_staging.gpu);
+      PGXP_StateDiscard(memory_staging.pgxp);
+      memory_staging.captured = false;
+   }
+   else
+      memory_checkpoint_discard(state);
+   free(state);
+   if (!memory_checkpoints)
+   {
+      memory_checkpoint_discard(&memory_staging);
+      GPU_MemorySnapshotTrim();
+   }
+}
+
+static bool memory_checkpoint_valid(const void *checkpoint)
+{
+   const MemoryCheckpoint *state = (const MemoryCheckpoint *)checkpoint;
+   return state && state->captured && GPU_MemorySnapshotMatches(state->gpu) &&
+         (PGXP_enabled() ? PGXP_StateMatches(state->pgxp) : !state->pgxp);
+}
+
+static bool memory_checkpoint_save(void *checkpoint)
+{
+   MemoryCheckpoint *state = (MemoryCheckpoint *)checkpoint;
+   StateMem st;
+   uint8_t *old_data;
+   void *old_gpu, *old_pgxp;
+   MemoryCheckpoint *current;
+   size_t allocated = 1;
+   for (current = memory_checkpoints; current; current = current->next)
+      if (current->data || current->gpu || current->pgxp)
+         allocated++;
+   if (!state || allocated > memory_checkpoint_capacity() ||
+       !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
+      return false;
+   if (!GPU_MemorySnapshotMatches(memory_staging.gpu))
+   {
+      GPU_MemorySnapshotFree(memory_staging.gpu);
+      memory_staging.gpu = GPU_MemorySnapshotCreate();
+   }
+   if (PGXP_enabled() && !PGXP_StateMatches(memory_staging.pgxp))
+   {
+      PGXP_StateFree(memory_staging.pgxp);
+      memory_staging.pgxp = PGXP_StateCreate();
+   }
+   else if (!PGXP_enabled() && memory_staging.pgxp)
+   {
+      PGXP_StateFree(memory_staging.pgxp);
+      memory_staging.pgxp = NULL;
+   }
+   if (PGXP_enabled() && !memory_staging.pgxp)
+      return false;
+   if (!memory_staging.data)
+      memory_staging.data = (uint8_t *)malloc(DEFAULT_STATE_SIZE);
+   if (!memory_staging.gpu || !memory_staging.data)
+      return false;
+   memset(&st, 0, sizeof(st));
+   st.data = memory_staging.data;
+   st.malloced = DEFAULT_STATE_SIZE;
+   st.fixed = true;
+   FastSaveStates = true;
+   memory_staging.captured = MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL);
+   FastSaveStates = false;
+   if (!memory_staging.captured || !GPU_MemorySnapshotSave(memory_staging.gpu) ||
+       (memory_staging.pgxp && !PGXP_StateSave(memory_staging.pgxp)))
+      return false;
+   old_data = state->data;
+   old_gpu = state->gpu;
+   old_pgxp = state->pgxp;
+   state->data = memory_staging.data;
+   state->gpu = memory_staging.gpu;
+   state->pgxp = memory_staging.pgxp;
+   state->captured = true;
+   memory_staging.data = old_data;
+   memory_staging.gpu = old_gpu;
+   memory_staging.pgxp = old_pgxp;
+   memory_staging.captured = false;
+   return true;
+}
+
+static bool memory_checkpoint_load(const void *checkpoint)
+{
+   const MemoryCheckpoint *state = (const MemoryCheckpoint *)checkpoint;
+   StateMem st;
+   bool okay;
+   if (!memory_checkpoint_valid(state) || memory_restoring ||
+       !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
+      return false;
+   if (!GPU_MemorySnapshotPrepare(state->gpu))
+      return false;
+   memset(&st, 0, sizeof(st));
+   st.data = state->data;
+   st.len = DEFAULT_STATE_SIZE;
+   st.fixed = true;
+   PGXP_GTE_InvalidateFogRing();
+   GPU_MemorySnapshotSelect(state->gpu);
+   memory_restoring = true;
+   FastSaveStates = true;
+   okay = MDFNSS_LoadSM(&st, 0, 0);
+   if (okay && state->pgxp)
+      okay = PGXP_StateLoad(state->pgxp);
+   FastSaveStates = false;
+   memory_restoring = false;
+   GPU_MemorySnapshotSelect(NULL);
+   return okay;
+}
+
+bool retro_is_speculative(void)
+{
+   return checkpoint_is_speculative && checkpoint_is_speculative();
+}
+
 bool UsingFastSavestates(void)
 {
    int flags;
@@ -7616,7 +7847,6 @@ bool retro_unserialize(const void *data, size_t size)
    /* The fog sidecar ring is keyed by a push counter that restarts with the
     * loaded state while counts inside RAM shadows survive; stale slots must
     * not satisfy post-load lookups. */
-   PGXP_GTE_InvalidateFogRing();
    StateMem st;
    bool okay;
 
@@ -7625,6 +7855,8 @@ bool retro_unserialize(const void *data, size_t size)
     * which derefs MainRAM, PSX_CDC, etc. */
    if (!data || size == 0 || !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
+   retro_clear_memory_snapshots();
+   PGXP_GTE_InvalidateFogRing();
 
    st.data           = (uint8_t*)data;
    st.loc            = 0;
@@ -7637,6 +7869,7 @@ bool retro_unserialize(const void *data, size_t size)
    FastSaveStates = UsingFastSavestates();
    okay           = MDFNSS_LoadSM(&st, 0, 0);
    FastSaveStates = false;
+   GPU_MemorySnapshotSelect(NULL);
    return okay;
 }
 
