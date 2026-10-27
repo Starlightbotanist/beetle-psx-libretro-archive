@@ -8233,8 +8233,9 @@ void rhi_gl_finalize_frame(const void *fb, unsigned width,
     * out this frame has been consumed. */
    if (renderer->tracker)
    {
-      texture_tracker_endFrame(renderer->tracker);
       renderer->hd_handle = hd_handle_make_none();
+      texture_tracker_on_queues_reset(renderer->tracker);
+      texture_tracker_endFrame(renderer->tracker);
    }
 
    /* Calculate native PSX framebuffer dimensions to update renderer
