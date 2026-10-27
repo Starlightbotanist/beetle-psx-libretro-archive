@@ -127,8 +127,10 @@ bool rhi_gl_has_software_renderer(void);
 bool rhi_gl_context_ready(void);
 void *rhi_gl_memory_snapshot_tracker(void *snapshot);
 
+size_t rhi_gl_runtime_size(void);
+bool rhi_gl_runtime_state(void *data, size_t size, int action);
+
 #ifdef __cplusplus
 }
 #endif
-
 #endif /*__RHI_LIB_GL_H__*/

@@ -6014,6 +6014,9 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
    bool memory_dirty[MEMORY_DOMAINS][MEMORY_TILE_COUNT];
    bool memory_active;
    unsigned memory_users;
+   BufferHandle runtime_buffer;
+   VkDeviceSize runtime_capacity;
+   uint64_t runtime_saves, runtime_loads;
    uint64_t memory_bytes, memory_capture_bytes, memory_restore_bytes, memory_shared;
          bool texture_tracking_enabled;
          TextureTracker *tracker;
@@ -11888,6 +11891,10 @@ static void renderer_fini(Renderer *self)
    retro_clear_memory_snapshots();
    memory_tiles_fini(self);
    renderer_flush(self);
+   bh_reset(&self->runtime_buffer);
+   if (self->runtime_saves && log_cb)
+      log_cb(RETRO_LOG_INFO, "[serialized Vulkan] saves=%llu loads=%llu\n",
+         (unsigned long long)self->runtime_saves, (unsigned long long)self->runtime_loads);
    texture_tracker_free(self->tracker); /* heap tracker: explicit teardown */
    self->tracker = NULL;
    /* Release the ImageHandle members (previously dropped by implicit member
@@ -22868,4 +22875,119 @@ bool rhi_vulkan_has_software_renderer(void)
 bool rhi_vulkan_context_ready(void)
 {
    return device != NULL && renderer != NULL;
+}
+
+
+typedef struct
+{
+   FBAtlas atlas;
+   RenderState state;
+   uint32_t written[VRAM_PROV_WORDS];
+   uint32_t formats[3], widths[3], heights[3];
+   unsigned scaling;
+   int filter, color, dither;
+   double phase;
+} VulkanRuntimeState;
+
+static Image *vulkan_runtime_image(unsigned i)
+{
+   return ih_get(i==0 ? &renderer->framebuffer : i==1 ? &renderer->scaled_framebuffer : &renderer->palette_cache);
+}
+
+size_t rhi_vulkan_runtime_size(void)
+{
+   size_t bytes=sizeof(VulkanRuntimeState);
+   unsigned i;
+   if (!renderer || !renderer->valid || renderer->msaa!=1 || renderer->texture_tracking_enabled) return 0;
+   for (i=0;i<3;i++) bytes+=(size_t)memory_image_bytes(vulkan_runtime_image(i));
+   return bytes;
+}
+
+bool rhi_vulkan_runtime_state(void *data, size_t bytes, int action)
+{
+   VulkanRuntimeState *s=(VulkanRuntimeState *)data;
+   BufferCreateInfo info;
+   uint8_t *p=(uint8_t *)data+sizeof(*s);
+   void *mapped;
+   CommandBuffer *cmd;
+   VkDeviceSize offset=0, payload=bytes-sizeof(*s);
+   Fence fence;
+   unsigned i;
+   if (!bytes || bytes!=rhi_vulkan_runtime_size()) return false;
+   if (action!=RHI_RUNTIME_SAVE)
+   {
+      if (s->scaling!=renderer->scaling || s->filter!=filter_mode ||
+          s->color!=(int)psx_internal_color_mode || s->dither!=(int)psx_gpu_dither_mode) return false;
+      for (i=0;i<3;i++)
+      {
+         const ImageCreateInfo *im=image_get_create_info(vulkan_runtime_image(i));
+         if (s->formats[i]!=im->format || s->widths[i]!=im->width || s->heights[i]!=im->height) return false;
+      }
+   }
+   fbatlas_flush_render_pass(&renderer->atlas);
+   renderer_flush_blits(renderer); renderer_flush_resolves(renderer); renderer_flush(renderer);
+   if (renderer->runtime_capacity < payload)
+   {
+      BufferHandle next;
+      memset(&info,0,sizeof(info)); info.size=payload; info.domain=BufferDomain_CachedHost;
+      info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      next=device_create_buffer(renderer->device,&info,NULL);
+      if (!bh_is_valid(&next)) return false;
+      bh_move(&renderer->runtime_buffer, next);
+      renderer->runtime_capacity=payload;
+   }
+   if (action==RHI_RUNTIME_CHECK) return true;
+   if (action==RHI_RUNTIME_LOAD)
+   {
+      mapped=device_map_host_buffer(renderer->device,bh_get(&renderer->runtime_buffer),MEMORY_ACCESS_WRITE_BIT);
+      if (!mapped) return false;
+      memcpy(mapped,p,(size_t)payload);
+      device_unmap_host_buffer(renderer->device,bh_get(&renderer->runtime_buffer),MEMORY_ACCESS_WRITE_BIT);
+   }
+   renderer_ensure_command_buffer(renderer); cmd=cbh_get(&renderer->cmd);
+   commandbuffer_barrier_simple(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+      VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+   for (i=0;i<3;i++)
+   {
+      Image *image=vulkan_runtime_image(i);
+      const ImageCreateInfo *im=image_get_create_info(image);
+      VkBufferImageCopy region;
+      memset(&region,0,sizeof(region)); region.bufferOffset=offset;
+      region.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+      region.imageSubresource.layerCount=1;
+      region.imageExtent.width=im->width; region.imageExtent.height=im->height; region.imageExtent.depth=1;
+      if (action==RHI_RUNTIME_SAVE)
+         commandbuffer_copy_image_to_buffer(cmd,bh_get(&renderer->runtime_buffer),image,offset,
+            &region.imageOffset,&region.imageExtent,0,0,&region.imageSubresource);
+      else commandbuffer_copy_buffer_to_image_blits(cmd,image,bh_get(&renderer->runtime_buffer),1,&region);
+      offset+=memory_image_bytes(image);
+   }
+   commandbuffer_barrier_simple(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_HOST_READ_BIT);
+   fence=renderer_flush_and_signal(renderer); fenceholder_wait(fence_get(&fence)); fence_reset(&fence);
+   if (action==RHI_RUNTIME_SAVE)
+   {
+      mapped=device_map_host_buffer(renderer->device,bh_get(&renderer->runtime_buffer),MEMORY_ACCESS_READ_BIT);
+      if (!mapped) return false;
+      memcpy(p,mapped,(size_t)payload);
+      device_unmap_host_buffer(renderer->device,bh_get(&renderer->runtime_buffer),MEMORY_ACCESS_READ_BIT);
+      memset(s,0,sizeof(*s)); s->atlas=renderer->atlas; s->atlas.listener=NULL;
+      s->state=renderer->render_state; s->scaling=renderer->scaling;
+      s->filter=filter_mode; s->color=psx_internal_color_mode; s->dither=psx_gpu_dither_mode; s->phase=renderer->analog_phase;
+      memcpy(s->written,renderer->vram_gpu_written,sizeof(s->written));
+      for (i=0;i<3;i++)
+      {
+         const ImageCreateInfo *im=image_get_create_info(vulkan_runtime_image(i));
+         s->formats[i]=im->format; s->widths[i]=im->width; s->heights[i]=im->height;
+      }
+      renderer->runtime_saves++;
+   }
+   else
+   {
+      renderer->atlas=s->atlas; renderer->atlas.listener=renderer; renderer->render_state=s->state;
+      memcpy(renderer->vram_gpu_written,s->written,sizeof(s->written)); renderer->analog_phase=s->phase;
+      ih_reset(&renderer->last_scanout); renderer->runtime_loads++;
+   }
+   return true;
 }

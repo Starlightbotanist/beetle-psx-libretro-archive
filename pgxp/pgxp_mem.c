@@ -484,3 +484,16 @@ void PGXP_MemoryStateLoad(const void *snapshot)
 	memcpy(MemEverWritten, state->written, sizeof(MemEverWritten));
 	memset(MemoryDirty, 0, sizeof(MemoryDirty));
 }
+
+size_t PGXP_MemoryRuntimeSize(void)
+{
+   return sizeof(UserMem) + sizeof(ScratchMem) + sizeof(RegisterMem) + sizeof(MemEverWritten);
+}
+void PGXP_MemoryRuntimeState(void *data, bool load)
+{
+   uint8_t *p = (uint8_t *)data;
+#define TRANSFER(v) do { if (load) memcpy(v, p, sizeof(v)); else memcpy(p, v, sizeof(v)); p += sizeof(v); } while (0)
+   TRANSFER(UserMem); TRANSFER(ScratchMem); TRANSFER(RegisterMem); TRANSFER(MemEverWritten);
+#undef TRANSFER
+   if (load) memset(MemoryDirty, 1, sizeof(MemoryDirty));
+}

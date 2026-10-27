@@ -3426,11 +3426,11 @@ static void gpu_restore_state_p3(bool upload_all)
    rhi_intf_set_draw_area( GPU.ClipX0, GPU.ClipY0,
                            GPU.ClipX1, GPU.ClipY1);
 
-   if (!memory_snapshot_load && upload_all)
+   if (!memory_snapshot_load && !UsingRuntimeSavestates() && upload_all)
       rhi_intf_load_image( 0,    0,
                            1024, 512,
                            GPU.vram, false, false);
-   else if (!memory_snapshot_load)
+   else if (!memory_snapshot_load && !UsingRuntimeSavestates())
       gpu_upload_changed_rows();
 
    rhi_intf_set_vram_framebuffer_coords(GPU.DisplayFB_XStart, GPU.DisplayFB_YStart);
@@ -3469,7 +3469,8 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
       return 0;
    if (load && !memory_snapshot_load && !gpu_vram_writable())
       return 0;
-   GPU_RestoreStateP1(load);
+   if (!sm->sizing) GPU_RestoreStateP1(load);
+   if (UsingRuntimeSavestates()) vram_new = GPU.vram;
 
    /* Invalidate cache tags missing from older states. */
    if (load)
@@ -3482,7 +3483,7 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
    {
       /* Hardcode entry name to remain backward compatible with the */
       /* previous fixed internal resolution code */
-      SFARRAY16N(vram_new, 1024 * 512, "&GPURAM[0][0]"),
+      SFARRAY16N(vram_new, (1024 * 512) << (UsingRuntimeSavestates() ? 2 * GPU.upscale_shift : 0), "&GPURAM[0][0]"),
 
       SFVARN(GPU.DMAControl, "DMAControl"),
 
@@ -3671,7 +3672,7 @@ int GPU_StateAction(StateMem *sm, int load, int data_only)
       if (GPU.upscale_shift > 0)
          vram_new = NULL;
    }
-   else
+   else if (!UsingRuntimeSavestates())
       GPU_RestoreStateP2(load);
 
    if(load)

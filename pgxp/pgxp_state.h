@@ -44,4 +44,14 @@ static inline void PGXP_StateCopy(uint8_t **cursor, void *value,
    *cursor += size;
 }
 
+
+size_t PGXP_RuntimeSize(void);
+bool PGXP_RuntimeState(void *data, size_t size, bool load);
+bool PGXP_RuntimePrepare(const void *data, size_t size);
+size_t PGXP_MemoryRuntimeSize(void);
+void PGXP_MemoryRuntimeState(void *data, bool load);
+size_t PGXP_VertexRuntimeSize(void);
+bool PGXP_VertexRuntimeState(void *data, bool load);
+bool PGXP_VertexRuntimePrepare(const void *data, size_t size);
+
 #endif

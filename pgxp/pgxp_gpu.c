@@ -769,3 +769,38 @@ void PGXP_GPUState(void *data, bool load)
 	PGXP_StateCopy(&cursor, &cacheMode, sizeof(cacheMode), load);
 	PGXP_StateCopy(&cursor, &cacheGen, sizeof(cacheGen), load);
 }
+
+size_t PGXP_VertexRuntimeSize(void)
+{
+   return sizeof(uint32_t) + (vertexCache ? VERTEX_CACHE_SIZE * sizeof(*vertexCache) : 0);
+}
+bool PGXP_VertexRuntimeState(void *data, bool load)
+{
+   uint32_t allocated = vertexCache != NULL;
+   if (load)
+   {
+      memcpy(&allocated, data, sizeof(allocated));
+      if (allocated > 1) return false;
+      if (allocated && !VertexCacheEnsureAllocated()) return false;
+      if (!allocated) PGXP_FreeVertexCache();
+   }
+   else memcpy(data, &allocated, sizeof(allocated));
+   if (allocated)
+   {
+      void *p = (uint8_t *)data + sizeof(allocated);
+      size_t bytes = VERTEX_CACHE_SIZE * sizeof(*vertexCache);
+      if (load) memcpy(vertexCache, p, bytes); else memcpy(p, vertexCache, bytes);
+   }
+   if (load) memset(checkpoint_dirty, 1, sizeof(checkpoint_dirty));
+   return true;
+}
+
+bool PGXP_VertexRuntimePrepare(const void *data, size_t size)
+{
+   uint32_t allocated;
+   if (size < sizeof(allocated)) return false;
+   memcpy(&allocated, data, sizeof(allocated));
+   if (allocated > 1 || size != sizeof(allocated) +
+       (allocated ? VERTEX_CACHE_SIZE * sizeof(*vertexCache) : 0)) return false;
+   return !allocated || VertexCacheEnsureAllocated();
+}

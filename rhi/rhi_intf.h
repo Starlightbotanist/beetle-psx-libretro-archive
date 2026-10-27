@@ -203,8 +203,11 @@ float rhi_common_get_aspect_ratio(bool pal_content, int crop_overscan,
                                   int aspect_ratio_setting, bool vram_override, bool widescreen_override,
                                   int widescreen_hack_aspect_ratio_setting);
 
+enum rhi_runtime_action { RHI_RUNTIME_CHECK, RHI_RUNTIME_SAVE, RHI_RUNTIME_LOAD };
+size_t rhi_intf_runtime_size(void);
+bool rhi_intf_runtime_state(void *data, size_t size, enum rhi_runtime_action action);
+
 #ifdef __cplusplus
 }
 #endif
-
 #endif /*__RHI_H__*/

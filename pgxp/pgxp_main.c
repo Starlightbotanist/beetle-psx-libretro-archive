@@ -158,3 +158,32 @@ bool PGXP_StateLoad(const void *snapshot)
    pgxp_state_transfer(state, true);
    return true;
 }
+
+size_t PGXP_RuntimeSize(void)
+{
+   if (!gMode) return 0;
+   return PGXP_CPUStateSize() + PGXP_GTEStateSize() + PGXP_GPUStateSize() +
+      PGXP_MemoryRuntimeSize() + ((gMode & PGXP_VERTEX_CACHE) ? PGXP_VertexRuntimeSize() : 0);
+}
+bool PGXP_RuntimeState(void *data, size_t size, bool load)
+{
+   uint8_t *p = (uint8_t *)data;
+   if (load ? !PGXP_RuntimePrepare(data, size) : size != PGXP_RuntimeSize()) return false;
+   if (!gMode) return true;
+   PGXP_CPUState(p, load); p += PGXP_CPUStateSize();
+   PGXP_GTEState(p, load); p += PGXP_GTEStateSize();
+   PGXP_GPUState(p, load); p += PGXP_GPUStateSize();
+   PGXP_MemoryRuntimeState(p, load); p += PGXP_MemoryRuntimeSize();
+   return !(gMode & PGXP_VERTEX_CACHE) || PGXP_VertexRuntimeState(p, load);
+}
+
+bool PGXP_RuntimePrepare(const void *data, size_t size)
+{
+   size_t base;
+   if (!gMode) return size == 0;
+   base = PGXP_CPUStateSize() + PGXP_GTEStateSize() + PGXP_GPUStateSize() + PGXP_MemoryRuntimeSize();
+   if (size < base) return false;
+   if (gMode & PGXP_VERTEX_CACHE)
+      return PGXP_VertexRuntimePrepare((const uint8_t *)data + base, size - base);
+   return size == base;
+}

@@ -398,4 +398,7 @@ void GPU_set_visible_scanlines(int sls, int sle); // Beetle PSX addition
 }
 #endif
 
+
+bool UsingRuntimeSavestates(void);
+
 #endif

@@ -1486,3 +1486,60 @@ float rhi_common_get_aspect_ratio(bool pal_content, int crop_overscan,
 
    return ar; /* 4:3 */
 }
+
+typedef struct
+{
+   uint8_t clean[TT_COH_BH * TT_COH_BW];
+   uint16_t x, y, w, h;
+   bool pending;
+   uint8_t padding[7];
+} RHIRuntimeState;
+
+size_t rhi_intf_runtime_size(void)
+{
+   size_t bytes = 0;
+   switch (rhi_type)
+   {
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+      case RHI_OPENGL: bytes = rhi_gl_runtime_size(); break;
+#endif
+#ifdef HAVE_VULKAN
+      case RHI_VULKAN: bytes = rhi_vulkan_runtime_size(); break;
+#endif
+      default: return 0;
+   }
+   return bytes ? sizeof(RHIRuntimeState) + bytes : 0;
+}
+
+bool rhi_intf_runtime_state(void *data, size_t size, enum rhi_runtime_action action)
+{
+   RHIRuntimeState *state = (RHIRuntimeState *)data;
+   uint8_t *p = (uint8_t *)data + sizeof(*state);
+   bool okay = false;
+   if (rhi_type == RHI_SOFTWARE) return !size;
+   if (!size || size != rhi_intf_runtime_size()) return false;
+   switch (rhi_type)
+   {
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+      case RHI_OPENGL: okay = rhi_gl_runtime_state(p, size - sizeof(*state), action); break;
+#endif
+#ifdef HAVE_VULKAN
+      case RHI_VULKAN: okay = rhi_vulkan_runtime_state(p, size - sizeof(*state), action); break;
+#endif
+      default: break;
+   }
+   if (!okay || action == RHI_RUNTIME_CHECK) return okay;
+   if (action == RHI_RUNTIME_SAVE)
+   {
+      memcpy(state->clean, tt_coh_clean, sizeof(state->clean));
+      state->x=tt_coh_dax; state->y=tt_coh_day; state->w=tt_coh_daw; state->h=tt_coh_dah;
+      state->pending=tt_coh_da_pending;
+   }
+   else
+   {
+      memcpy(tt_coh_clean, state->clean, sizeof(state->clean));
+      tt_coh_dax=state->x; tt_coh_day=state->y; tt_coh_daw=state->w; tt_coh_dah=state->h;
+      tt_coh_da_pending=state->pending;
+   }
+   return true;
+}

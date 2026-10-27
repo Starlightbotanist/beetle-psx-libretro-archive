@@ -4585,8 +4585,7 @@ void retro_init(void)
          memory_checkpoint_release, memory_checkpoint_valid, NULL
       };
       checkpoint_is_speculative = NULL;
-      if (environ_cb(RETRO_ENVIRONMENT_SET_CHECKPOINT_INTERFACE, &iface))
-         checkpoint_is_speculative = iface.is_speculative;
+      (void)iface;
    }
 
 #ifdef NEED_DEINTERLACER
@@ -7569,7 +7568,69 @@ void retro_set_video_refresh(retro_video_refresh_t cb)
    rhi_intf_set_video_refresh(cb);
 }
 
+static bool runtime_serializing;
+bool UsingRuntimeSavestates(void) { return runtime_serializing; }
+
+typedef struct
+{
+   uint32_t magic, version, total, cpu_bytes, renderer_bytes, pgxp_bytes;
+   uint32_t renderer, shift, modes, reserved;
+} RuntimeStateHeader;
+
+static bool runtime_state_context(void)
+{
+   enum retro_savestate_context context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+   return enable_variable_serialization_size &&
+      environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) &&
+      context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
+}
+
+static bool runtime_state_layout(RuntimeStateHeader *out)
+{
+   StateMem st;
+   uint64_t total;
+   size_t renderer_bytes, pgxp_bytes;
+   memset(out, 0, sizeof(*out));
+   memset(&st, 0, sizeof(st));
+   st.sizing = true;
+   runtime_serializing = true;
+   FastSaveStates = true;
+   if (!MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL))
+   {
+      runtime_serializing = FastSaveStates = false;
+      return false;
+   }
+   runtime_serializing = FastSaveStates = false;
+   out->magic = 0x52535042;
+   out->version = 1;
+   if (st.len > UINT32_MAX - 15u) return false;
+   renderer_bytes = rhi_intf_runtime_size();
+   pgxp_bytes = PGXP_RuntimeSize();
+   if (renderer_bytes > UINT32_MAX || pgxp_bytes > UINT32_MAX) return false;
+   out->cpu_bytes = (st.len + 15u) & ~15u;
+   out->renderer_bytes = (uint32_t)renderer_bytes;
+   if (rhi_intf_is_type() != RHI_SOFTWARE && !out->renderer_bytes) return false;
+   out->pgxp_bytes = (uint32_t)pgxp_bytes;
+   out->renderer = rhi_intf_is_type();
+   out->shift = GPU_get_upscale_shift();
+   out->modes = PGXP_GetModes();
+   total = sizeof(*out) + (uint64_t)out->cpu_bytes + out->renderer_bytes + out->pgxp_bytes;
+   if (total > UINT32_MAX || total > SIZE_MAX) return false;
+   out->total = total;
+   return true;
+}
+
 size_t retro_serialize_size(void)
+{
+   if (runtime_state_context())
+   {
+      RuntimeStateHeader layout;
+      return runtime_state_layout(&layout) ? layout.total : 0;
+   }
+   return DEFAULT_STATE_SIZE;
+}
+
+static size_t legacy_serialize_size(void)
 {
    if (enable_variable_serialization_size)
    {
@@ -7825,6 +7886,27 @@ bool retro_serialize(void *data, size_t size)
    if (!data || size == 0)
       return false;
 
+   if (runtime_state_context())
+   {
+      RuntimeStateHeader layout;
+      uint8_t *p = (uint8_t *)data;
+      bool okay;
+      if (!MainRAM || !runtime_state_layout(&layout) || size < layout.total) return false;
+      memset(&st, 0, sizeof(st));
+      st.data = p + sizeof(layout); st.malloced = layout.cpu_bytes; st.fixed = true;
+      runtime_serializing = FastSaveStates = true;
+      okay = MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL);
+      runtime_serializing = FastSaveStates = false;
+      if (!okay) return false;
+      memset(st.data + st.len, 0, layout.cpu_bytes - st.len);
+      p += sizeof(layout) + layout.cpu_bytes;
+      if (!rhi_intf_runtime_state(p, layout.renderer_bytes, RHI_RUNTIME_SAVE)) return false;
+      p += layout.renderer_bytes;
+      if (!PGXP_RuntimeState(p, layout.pgxp_bytes, false)) return false;
+      memcpy(data, &layout, sizeof(layout));
+      return true;
+   }
+
    /* Same defensive check as retro_unserialize - StateAction touches
     * every subsystem and segfaults if any of them are NULL. */
    if (!MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
@@ -7863,6 +7945,34 @@ bool retro_unserialize(const void *data, size_t size)
     * which derefs MainRAM, PSX_CDC, etc. */
    if (!data || size == 0 || !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
+   if (size >= sizeof(RuntimeStateHeader))
+   {
+      RuntimeStateHeader header, expected;
+      uint8_t *p;
+      memcpy(&header, data, sizeof(header));
+      if (header.magic == 0x52535042)
+      {
+         if (!runtime_state_context() || !runtime_state_layout(&expected) ||
+             header.version != 1 || header.total > size ||
+             header.cpu_bytes == 0 || header.renderer_bytes != expected.renderer_bytes ||
+             header.renderer != expected.renderer ||
+             header.shift != expected.shift || header.modes != expected.modes ||
+             (uint64_t)header.total != sizeof(header) + (uint64_t)header.cpu_bytes +
+                header.renderer_bytes + header.pgxp_bytes) return false;
+         p = (uint8_t *)data + sizeof(header) + header.cpu_bytes;
+         if (!PGXP_RuntimePrepare(p + header.renderer_bytes, header.pgxp_bytes) ||
+             !rhi_intf_runtime_state(p, header.renderer_bytes, RHI_RUNTIME_CHECK)) return false;
+         memset(&st, 0, sizeof(st));
+         st.data = (uint8_t *)data + sizeof(header); st.len = header.cpu_bytes; st.fixed = true;
+         PGXP_GTE_InvalidateFogRing();
+         runtime_serializing = FastSaveStates = true;
+         okay = MDFNSS_LoadSM(&st, 0, 0);
+         runtime_serializing = FastSaveStates = false;
+         if (okay) okay = rhi_intf_runtime_state(p, header.renderer_bytes, RHI_RUNTIME_LOAD);
+         if (okay) okay = PGXP_RuntimeState(p + header.renderer_bytes, header.pgxp_bytes, true);
+         return okay;
+      }
+   }
    retro_clear_memory_snapshots();
    PGXP_GTE_InvalidateFogRing();
 

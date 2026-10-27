@@ -127,8 +127,10 @@ bool rhi_vulkan_memory_snapshot_prepare(void *snapshot);
 bool rhi_vulkan_memory_snapshot_save(void *snapshot);
 bool rhi_vulkan_memory_snapshot_load(void *snapshot);
 
+size_t rhi_vulkan_runtime_size(void);
+bool rhi_vulkan_runtime_state(void *data, size_t size, int action);
+
 #ifdef __cplusplus
 }
 #endif
-
 #endif /*__RHI_LIB_VULKAN_H__*/

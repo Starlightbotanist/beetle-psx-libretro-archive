@@ -1215,6 +1215,11 @@ struct gl_renderer {
    unsigned history_users;
    uint64_t history_bytes, history_copied, history_shared;
    gl_texture history_stencil_scratch;
+   GLuint runtime_fbo;
+   gl_texture runtime_mask;
+   uint8_t *runtime_stencil;
+   size_t runtime_capacity;
+   uint64_t runtime_saves, runtime_loads;
    /* Buffer used to handle PlayStation GPU draw commands */
    gl_draw_buffer *command_buffer;
    /* Buffer used to draw to the frontend's framebuffer */
@@ -5771,6 +5776,12 @@ static void gl_renderer_free(gl_renderer *renderer)
       return;
 
    retro_clear_memory_snapshots();
+   if (renderer->runtime_saves && log_cb)
+      log_cb(RETRO_LOG_INFO, "[serialized GL] saves=%llu loads=%llu\n",
+         (unsigned long long)renderer->runtime_saves, (unsigned long long)renderer->runtime_loads);
+   glDeleteFramebuffers(1, &renderer->runtime_fbo);
+   glDeleteTextures(1, &renderer->runtime_mask.id);
+   free(renderer->runtime_stencil);
 
    gl_dt_free();
 
@@ -7882,9 +7893,8 @@ bool rhi_gl_memory_snapshot_prepare(void *snapshot)
    return true;
 }
 
-static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles, bool load)
+static bool gl_checkpoint_stencil(gl_renderer *renderer, GLuint draw_fbo, GLHistoryTile **tiles, bool load, gl_texture *packed)
 {
-   gl_renderer *renderer = state->owner;
    gl_draw_buffer *buffer = renderer->image_load_buffer;
    gl_image_load_vertex quad[4] = {{{0,0}},{{1024,0}},{{0,512}},{{1024,512}}};
    const struct gl_uniform_map *uniforms;
@@ -7899,7 +7909,7 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
    bool okay;
    if (!buffer || !buffer->program || !buffer->map || !gl_draw_buffer_is_empty(buffer))
       return false;
-   for (i = 0; i < 128; i++)
+   for (i = 0; !packed && i < 128; i++)
       if (tiles[i] != renderer->history_current[i] || renderer->history_dirty[i])
       {
          unsigned x = (i & 15) * 64 * factor, y = (i >> 4) * 64 * factor;
@@ -7938,7 +7948,7 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
    scissor = glIsEnabled(GL_SCISSOR_TEST);
    glDisable(GL_BLEND);
    glDisable(GL_DEPTH_TEST);
-   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
+   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo);
    glUseProgram(buffer->program->id);
    glUniform1i(gl_uniform_map_get(uniforms, "fb_texture"), 0);
    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
@@ -7985,20 +7995,20 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
       glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 4);
    }
    glEnable(GL_SCISSOR_TEST);
-   for (i = 0; i < 128; i++)
+   for (i = 0; i < (packed ? 1u : 128u); i++)
    {
-      GLHistoryTile *tile = tiles[i];
+      GLHistoryTile *tile = packed ? NULL : tiles[i];
       unsigned x = (i & 15) * 64 * factor, y = (i >> 4) * 64 * factor;
       unsigned size = 64 * factor;
-      if (tile == renderer->history_current[i] && !renderer->history_dirty[i]) continue;
+      if (!packed && tile == renderer->history_current[i] && !renderer->history_dirty[i]) continue;
       glUniform2i(gl_uniform_map_get(uniforms, "mask_origin"), x, y);
       if (load)
       {
-         glScissor(x, y, size, size);
+         glScissor(x, y, packed ? renderer->fb_out.width : size, packed ? renderer->fb_out.height : size);
          glStencilMask(0xff);
          glClear(GL_STENCIL_BUFFER_BIT);
          glStencilMask(1);
-         glBindTexture(GL_TEXTURE_2D, tile->stencil.id);
+         glBindTexture(GL_TEXTURE_2D, packed ? packed->id : tile->stencil.id);
       }
       else
          glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile->stencil.id, 0);
@@ -8098,7 +8108,7 @@ static bool gl_checkpoint_copy(GLMemorySnapshot *state, bool load)
    for (i = 0; okay && i < 3; i += 2)
       okay = gl_history_copy_image(state, load ? &state->images[i] : live[i],
             load ? live[i] : &state->images[i], 0, 0, 0, 0, live[i]->width, live[i]->height);
-   if (okay) okay = gl_checkpoint_stencil(state, load ? state->tiles : next, load);
+   if (okay) okay = gl_checkpoint_stencil(state->owner, state->draw_fbo, load ? state->tiles : next, load, NULL);
    if (okay)
       for (i = 0; i < 128; i++)
       {
@@ -10596,4 +10606,155 @@ bool rhi_gl_context_ready(void)
 {
    return static_renderer.state != GL_STATE_INVALID
       && static_renderer.state_data != NULL;
+}
+
+
+typedef struct
+{
+   gl_draw_config config;
+   uint8_t sync[sizeof(((gl_renderer *)0)->vram_sync)];
+   uint32_t formats[3], widths[3], heights[3];
+   uint16_t palette_x, palette_y;
+   uint8_t palette_depth;
+   bool palette_written, palette_valid, palette_saved;
+   double phase;
+   int color, dither, filter;
+} GLRuntimeState;
+
+static unsigned gl_runtime_pixel_bytes(GLenum format)
+{
+   switch (format)
+   {
+      case GL_RGB5_A1: return 2;
+      case GL_RGBA8: return 4;
+      case GL_RGBA16F: return 8;
+      default: return 0;
+   }
+}
+
+size_t rhi_gl_runtime_size(void)
+{
+   gl_renderer *r = static_renderer.state_data;
+   gl_texture *images[3];
+   size_t bytes = sizeof(GLRuntimeState);
+   unsigned i;
+   if (!r || static_renderer.state == GL_STATE_INVALID || r->texture_tracking_enabled) return 0;
+   gl_snapshot_sources(r, images);
+   for (i=0; i<3; i++)
+   {
+      unsigned pixel = gl_runtime_pixel_bytes(images[i]->internal_format);
+      if (!pixel) return 0;
+      bytes += (size_t)images[i]->width * images[i]->height * pixel;
+   }
+   return bytes + (size_t)r->fb_out.width * r->fb_out.height / 8;
+}
+
+bool rhi_gl_runtime_state(void *data, size_t bytes, int action)
+{
+   gl_renderer *r = static_renderer.state_data;
+   GLRuntimeState *s = (GLRuntimeState *)data;
+   gl_texture *images[3];
+   uint8_t *p = (uint8_t *)data + sizeof(*s);
+   size_t pixels, n;
+   GLint read_fbo, draw_fbo, active, texture, pack_buffer, unpack_buffer, stores[8];
+   const GLenum names[8] = {GL_PACK_ALIGNMENT,GL_PACK_ROW_LENGTH,GL_PACK_SKIP_PIXELS,GL_PACK_SKIP_ROWS,
+      GL_UNPACK_ALIGNMENT,GL_UNPACK_ROW_LENGTH,GL_UNPACK_SKIP_PIXELS,GL_UNPACK_SKIP_ROWS};
+   unsigned i;
+   bool okay = true;
+   if (!bytes || bytes != rhi_gl_runtime_size()) return false;
+   gl_snapshot_sources(r, images);
+   if (action != RHI_RUNTIME_SAVE)
+   {
+      for (i=0; i<3; i++)
+         if (s->formats[i] != images[i]->internal_format || s->widths[i] != images[i]->width ||
+             s->heights[i] != images[i]->height) return false;
+      if (s->color != (int)psx_internal_color_mode || s->dither != (int)psx_gpu_dither_mode ||
+          s->filter != r->filter_type) return false;
+   }
+   if (!gl_draw_buffer_is_empty(r->command_buffer))
+   {
+      gl_normalize_inherited_state(); gl_prepare_draw_state(r); gl_renderer_draw(r); cleanup_gl_state();
+   }
+   pixels = (size_t)r->fb_out.width * r->fb_out.height;
+   if (pixels > r->runtime_capacity)
+   {
+      uint8_t *next = (uint8_t *)realloc(r->runtime_stencil, pixels);
+      if (!next) return false;
+      r->runtime_stencil=next; r->runtime_capacity=pixels;
+   }
+   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read_fbo);
+   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw_fbo);
+   glGetIntegerv(GL_ACTIVE_TEXTURE,&active); glActiveTexture(GL_TEXTURE0);
+   glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);
+   glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack_buffer);
+   glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpack_buffer);
+   glBindBuffer(GL_PIXEL_PACK_BUFFER,0); glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+   for (i=0;i<8;i++) { glGetIntegerv(names[i],&stores[i]); glPixelStorei(names[i],i==0||i==4?1:0); }
+   if (!r->runtime_fbo) glGenFramebuffers(1,&r->runtime_fbo);
+   if (action != RHI_RUNTIME_SAVE && !r->runtime_mask.id)
+      okay = gl_texture_init(&r->runtime_mask,r->fb_out.width/8,r->fb_out.height,GL_R8);
+   if (!r->runtime_fbo || glGetError()!=GL_NO_ERROR) okay=false;
+   if (action == RHI_RUNTIME_CHECK || !okay) goto finish;
+   if (action == RHI_RUNTIME_SAVE)
+   {
+      memset(s,0,sizeof(*s)); s->config=r->config;
+      memcpy(s->sync,&r->vram_sync,sizeof(s->sync));
+      s->palette_x=r->palette_cache_x; s->palette_y=r->palette_cache_y;
+      s->palette_depth=r->palette_cache_depth; s->palette_written=r->palette_cache_gpu_written;
+      s->palette_valid=r->palette_cache_valid; s->palette_saved=r->palette_cache_saved;
+      s->phase=r->analog_phase; s->color=psx_internal_color_mode; s->dither=psx_gpu_dither_mode; s->filter=r->filter_type;
+   }
+   for (i=0;i<3;i++)
+   {
+      gl_texture *t=images[i];
+      GLenum type=t->internal_format==GL_RGB5_A1?GL_UNSIGNED_SHORT_5_5_5_1:
+         t->internal_format==GL_RGBA16F?GL_HALF_FLOAT:GL_UNSIGNED_BYTE;
+      n=(size_t)t->width*t->height*gl_runtime_pixel_bytes(t->internal_format);
+      if (action == RHI_RUNTIME_SAVE)
+      {
+         s->formats[i]=t->internal_format; s->widths[i]=t->width; s->heights[i]=t->height;
+         glBindFramebuffer(GL_READ_FRAMEBUFFER,r->runtime_fbo);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,0,0);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,t->id,0);
+         glReadBuffer(GL_COLOR_ATTACHMENT0);
+         glReadPixels(0,0,t->width,t->height,GL_RGBA,type,p);
+      }
+      else
+      {
+         glBindTexture(GL_TEXTURE_2D,t->id);
+         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,t->width,t->height,GL_RGBA,type,p);
+      }
+      p+=n;
+   }
+   if (action == RHI_RUNTIME_SAVE)
+   {
+      glBindFramebuffer(GL_READ_FRAMEBUFFER,r->runtime_fbo);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,r->fb_out.id,0);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,r->fb_out_depth.id,0);
+      glReadPixels(0,0,r->fb_out.width,r->fb_out.height,GL_STENCIL_INDEX,GL_UNSIGNED_BYTE,r->runtime_stencil);
+      for (n=0;n<pixels/8;n++)
+      {
+         unsigned bit; uint8_t value=0;
+         for (bit=0;bit<8;bit++) value|=(r->runtime_stencil[n*8+bit]&1)<<bit;
+         p[n]=value;
+      }
+      r->runtime_saves++;
+   }
+   else
+   {
+      glBindTexture(GL_TEXTURE_2D,r->runtime_mask.id);
+      glTexSubImage2D(GL_TEXTURE_2D,0,0,0,r->runtime_mask.width,r->runtime_mask.height,GL_RED,GL_UNSIGNED_BYTE,p);
+      okay=gl_checkpoint_stencil(r,r->runtime_fbo,NULL,true,&r->runtime_mask);
+      r->config=s->config; memcpy(&r->vram_sync,s->sync,sizeof(s->sync)); gl_vram_sync_invalidate_scaled(r);
+      r->palette_cache_x=s->palette_x; r->palette_cache_y=s->palette_y; r->palette_cache_depth=s->palette_depth;
+      r->palette_cache_gpu_written=s->palette_written; r->palette_cache_valid=s->palette_valid; r->palette_cache_saved=s->palette_saved;
+      r->analog_phase=s->phase; r->hd_handle=hd_handle_make_none(); r->runtime_loads++;
+   }
+   okay=okay && glGetError()==GL_NO_ERROR;
+finish:
+   for (i=0;i<8;i++) glPixelStorei(names[i],stores[i]);
+   glBindBuffer(GL_PIXEL_PACK_BUFFER,pack_buffer); glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack_buffer);
+   glBindTexture(GL_TEXTURE_2D,texture); glActiveTexture(active);
+   glBindFramebuffer(GL_READ_FRAMEBUFFER,read_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw_fbo);
+   return okay;
 }
