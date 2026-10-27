@@ -7321,6 +7321,9 @@ static void gl_context_reset(void)
       static_renderer.inited = true;
       static_renderer.state  = GL_STATE_VALID;
 
+      /* The tracker is created after the initial option reads. */
+      retro_refresh_variables(static_renderer.state_data);
+
       GPU_RestoreStateP1(true);
       GPU_RestoreStateP2(true);
       GPU_RestoreStateP3();
