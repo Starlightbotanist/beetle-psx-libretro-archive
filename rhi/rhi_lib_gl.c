@@ -7894,9 +7894,22 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
    GLboolean blend, depth, stencil, scissor, color_mask[4], depth_mask;
    GLenum color = GL_COLOR_ATTACHMENT0, none = GL_NONE;
    unsigned i, factor = renderer->internal_upscaling;
+   unsigned min_x = renderer->fb_out.width, min_y = renderer->fb_out.height;
+   unsigned max_x = 0, max_y = 0;
    bool okay;
    if (!buffer || !buffer->program || !buffer->map || !gl_draw_buffer_is_empty(buffer))
       return false;
+   for (i = 0; i < 128; i++)
+      if (tiles[i] != renderer->history_current[i] || renderer->history_dirty[i])
+      {
+         unsigned x = (i & 15) * 64 * factor, y = (i >> 4) * 64 * factor;
+         if (x < min_x) min_x = x;
+         if (y < min_y) min_y = y;
+         if (x + 64 * factor > max_x) max_x = x + 64 * factor;
+         if (y + 64 * factor > max_y) max_y = y + 64 * factor;
+      }
+   if (!load && !max_x)
+      return true;
    uniforms = &buffer->program->uniforms;
    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
@@ -7928,15 +7941,48 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state->draw_fbo);
    glUseProgram(buffer->program->id);
    glUniform1i(gl_uniform_map_get(uniforms, "fb_texture"), 0);
+   glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+         GL_TEXTURE_2D, renderer->fb_out_depth.id, 0);
+   glViewport(0, 0, renderer->fb_out.width, renderer->fb_out.height);
    if (load)
    {
-      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-            GL_TEXTURE_2D, renderer->fb_out_depth.id, 0);
       glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
       glDrawBuffers(1, &none);
       glDisable(GL_SCISSOR_TEST);
       glDepthMask(GL_TRUE);
       glClear(GL_DEPTH_BUFFER_BIT);
+      glClearStencil(0);
+      glStencilFunc(GL_ALWAYS, 1, 1);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+      glEnable(GL_STENCIL_TEST);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 5);
+   }
+   else
+   {
+      /* Extract once with the depth/stencil image attached, then pack tiles. */
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D, renderer->history_stencil_scratch.id, 0);
+      glDrawBuffers(1, &color);
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(min_x, min_y, max_x - min_x, max_y - min_y);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      glClearColor(0, 0, 0, 0);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glStencilMask(0);
+      glStencilFunc(GL_EQUAL, 1, 1);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+      glEnable(GL_STENCIL_TEST);
+      glBindTexture(GL_TEXTURE_2D, 0);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 3);
+      gl_draw_buffer_push_slice(buffer, quad, 4, sizeof(gl_image_load_vertex));
+      gl_draw_buffer_draw(buffer, GL_TRIANGLE_STRIP);
+      glDisable(GL_STENCIL_TEST);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+      glBindTexture(GL_TEXTURE_2D, renderer->history_stencil_scratch.id);
+      glViewport(0, 0, 8 * factor, 64 * factor);
+      glScissor(0, 0, 8 * factor, 64 * factor);
+      glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 4);
    }
    glEnable(GL_SCISSOR_TEST);
    for (i = 0; i < 128; i++)
@@ -7946,48 +7992,16 @@ static bool gl_checkpoint_stencil(GLMemorySnapshot *state, GLHistoryTile **tiles
       unsigned size = 64 * factor;
       if (tile == renderer->history_current[i] && !renderer->history_dirty[i]) continue;
       glUniform2i(gl_uniform_map_get(uniforms, "mask_origin"), x, y);
-      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-            GL_TEXTURE_2D, renderer->fb_out_depth.id, 0);
-      glViewport(0, 0, renderer->fb_out.width, renderer->fb_out.height);
-      glScissor(x, y, size, size);
-      glEnable(GL_STENCIL_TEST);
       if (load)
       {
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-         glDrawBuffers(1, &none);
+         glScissor(x, y, size, size);
          glStencilMask(0xff);
-         glClearStencil(0);
          glClear(GL_STENCIL_BUFFER_BIT);
          glStencilMask(1);
-         glStencilFunc(GL_ALWAYS, 1, 1);
-         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
          glBindTexture(GL_TEXTURE_2D, tile->stencil.id);
-         glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 5);
       }
       else
-      {
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-               GL_TEXTURE_2D, renderer->history_stencil_scratch.id, 0);
-         glDrawBuffers(1, &color);
-         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-         glStencilMask(0);
-         glStencilFunc(GL_EQUAL, 1, 1);
-         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-         glClearColor(0, 0, 0, 0);
-         glClear(GL_COLOR_BUFFER_BIT);
-         glBindTexture(GL_TEXTURE_2D, 0);
-         glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 3);
-         gl_draw_buffer_push_slice(buffer, quad, 4, sizeof(gl_image_load_vertex));
-         gl_draw_buffer_draw(buffer, GL_TRIANGLE_STRIP);
-         glDisable(GL_STENCIL_TEST);
-         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
          glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile->stencil.id, 0);
-         glViewport(0, 0, tile->stencil.width, tile->stencil.height);
-         glScissor(0, 0, tile->stencil.width, tile->stencil.height);
-         glBindTexture(GL_TEXTURE_2D, renderer->history_stencil_scratch.id);
-         glUniform1ui(gl_uniform_map_get(uniforms, "mask_pass"), 4);
-      }
       gl_draw_buffer_push_slice(buffer, quad, 4, sizeof(gl_image_load_vertex));
       gl_draw_buffer_draw(buffer, GL_TRIANGLE_STRIP);
    }
