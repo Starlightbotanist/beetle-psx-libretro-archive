@@ -320,7 +320,6 @@ bool GPU_EventVirtual(void);
 int32_t  GPU_GetScanlineNum(void);
 
 bool GPU_MemorySnapshotSupported(void);
-size_t GPU_MemorySnapshotSize(void);
 void *GPU_MemorySnapshotCreate(void);
 void GPU_MemorySnapshotFree(void *snapshot);
 bool GPU_MemorySnapshotSave(void *snapshot);

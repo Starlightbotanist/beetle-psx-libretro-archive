@@ -7,7 +7,6 @@
 #include <stdint.h>
 
 /* Private runtime checkpoints; these bytes are never part of a disk state. */
-size_t PGXP_StateSize(void);
 size_t PGXP_MemoryStateSize(void);
 void *PGXP_StateCreate(void);
 void PGXP_StateFree(void *state);
@@ -15,6 +14,13 @@ void PGXP_StateDiscard(void *state);
 bool PGXP_StateMatches(const void *state);
 bool PGXP_StateSave(void *state);
 bool PGXP_StateLoad(const void *state);
+bool PGXP_StatePrepare(void *state);
+void *PGXP_VertexStateCreate(void);
+void PGXP_VertexStateDiscard(void *state);
+void PGXP_VertexStateFree(void *state);
+bool PGXP_VertexStateSave(void *state);
+bool PGXP_VertexStatePrepare(void *state);
+void PGXP_VertexStateLoad(void *state);
 
 void *PGXP_MemoryStateCreate(void);
 void PGXP_MemoryStateFree(void *state);

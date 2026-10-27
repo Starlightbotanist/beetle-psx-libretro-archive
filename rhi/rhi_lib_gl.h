@@ -12,7 +12,6 @@ extern "C" {
 void rhi_gl_get_system_av_info(struct retro_system_av_info *info);
 
 bool rhi_gl_memory_snapshot_supported(void);
-size_t rhi_gl_memory_snapshot_size(void);
 void *rhi_gl_memory_snapshot_create(void);
 void rhi_gl_memory_snapshot_free(void *snapshot);
 bool rhi_gl_memory_snapshot_matches(void *snapshot);
@@ -126,6 +125,7 @@ void rhi_gl_toggle_display(bool status);
 
 bool rhi_gl_has_software_renderer(void);
 bool rhi_gl_context_ready(void);
+void *rhi_gl_memory_snapshot_tracker(void *snapshot);
 
 #ifdef __cplusplus
 }

@@ -46,31 +46,31 @@ static bool vk_initialized                      = false;
 typedef struct
 {
    bool (*supported)(void);
-   size_t (*size)(void);
    void *(*create)(void);
    void (*release)(void *);
    bool (*matches)(void *);
    bool (*save)(void *);
    bool (*prepare)(void *);
    bool (*load)(void *);
+   void *(*tracker)(void *);
 } RHISnapshotOps;
 
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 static const RHISnapshotOps gl_snapshot_ops = {
-   rhi_gl_memory_snapshot_supported, rhi_gl_memory_snapshot_size,
+   rhi_gl_memory_snapshot_supported,
    rhi_gl_memory_snapshot_create,
    rhi_gl_memory_snapshot_free, rhi_gl_memory_snapshot_matches,
    rhi_gl_memory_snapshot_save, rhi_gl_memory_snapshot_prepare,
-   rhi_gl_memory_snapshot_load
+   rhi_gl_memory_snapshot_load, rhi_gl_memory_snapshot_tracker
 };
 #endif
 #ifdef HAVE_VULKAN
 static const RHISnapshotOps vk_snapshot_ops = {
-   rhi_vulkan_memory_snapshot_supported, rhi_vulkan_memory_snapshot_size,
+   rhi_vulkan_memory_snapshot_supported,
    rhi_vulkan_memory_snapshot_create,
    rhi_vulkan_memory_snapshot_free, rhi_vulkan_memory_snapshot_matches,
    rhi_vulkan_memory_snapshot_save, rhi_vulkan_memory_snapshot_prepare,
-   rhi_vulkan_memory_snapshot_load
+   rhi_vulkan_memory_snapshot_load, rhi_vulkan_memory_snapshot_tracker
 };
 #endif
 
@@ -95,19 +95,13 @@ typedef struct
    uint8_t clean[TT_COH_BH * TT_COH_BW];
    uint16_t x, y, w, h;
    bool pending;
+   void *textures;
 } RHIMemorySnapshot;
 
 bool rhi_intf_memory_snapshot_supported(void)
 {
    const RHISnapshotOps *ops = rhi_snapshot_ops();
    return ops && ops->supported();
-}
-
-size_t rhi_intf_memory_snapshot_size(void)
-{
-   const RHISnapshotOps *ops = rhi_snapshot_ops();
-   size_t bytes = ops && ops->supported() ? ops->size() : 0;
-   return bytes ? sizeof(RHIMemorySnapshot) + bytes : 0;
 }
 
 void *rhi_intf_memory_snapshot_create(void)
@@ -126,6 +120,18 @@ void *rhi_intf_memory_snapshot_create(void)
       free(state);
       return NULL;
    }
+#if defined(TEXTURE_DUMPING_ENABLED)
+   if (ops->tracker(state->backend))
+   {
+      state->textures = texture_tracker_memory_new();
+      if (!state->textures)
+      {
+         ops->release(state->backend);
+         free(state);
+         return NULL;
+      }
+   }
+#endif
    return state;
 }
 
@@ -135,6 +141,9 @@ void rhi_intf_memory_snapshot_free(enum rhi_renderer_type type, void *snapshot)
    (void)type;
    if (!state)
       return;
+#if defined(TEXTURE_DUMPING_ENABLED)
+   texture_tracker_memory_free(state->textures);
+#endif
    state->ops->release(state->backend);
    free(state);
 }
@@ -143,6 +152,7 @@ bool rhi_intf_memory_snapshot_matches(void *snapshot)
 {
    RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
    return state && state->ops == rhi_snapshot_ops() &&
+      (!!state->textures == !!state->ops->tracker(state->backend)) &&
       state->ops->matches(state->backend);
 }
 
@@ -151,6 +161,11 @@ bool rhi_intf_memory_snapshot_save(void *snapshot)
    RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
    if (!rhi_intf_memory_snapshot_matches(state) || !state->ops->save(state->backend))
       return false;
+#if defined(TEXTURE_DUMPING_ENABLED)
+   if (state->textures && !texture_tracker_memory_save(
+         (TextureTracker *)state->ops->tracker(state->backend), state->textures))
+      return false;
+#endif
    memcpy(state->clean, tt_coh_clean, sizeof(state->clean));
    state->x = tt_coh_dax; state->y = tt_coh_day;
    state->w = tt_coh_daw; state->h = tt_coh_dah;
@@ -161,14 +176,24 @@ bool rhi_intf_memory_snapshot_save(void *snapshot)
 bool rhi_intf_memory_snapshot_prepare(void *snapshot)
 {
    RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
-   return rhi_intf_memory_snapshot_matches(state) && state->ops->prepare(state->backend);
+   if (!rhi_intf_memory_snapshot_matches(state) || !state->ops->prepare(state->backend))
+      return false;
+#if defined(TEXTURE_DUMPING_ENABLED)
+   if (state->textures && !texture_tracker_memory_prepare(state->textures))
+      return false;
+#endif
+   return true;
 }
 
 bool rhi_intf_memory_snapshot_load(void *snapshot)
 {
    RHIMemorySnapshot *state = (RHIMemorySnapshot *)snapshot;
-   if (!rhi_intf_memory_snapshot_matches(state) || !state->ops->load(state->backend))
+   if (!rhi_intf_memory_snapshot_prepare(state) || !state->ops->load(state->backend))
       return false;
+#if defined(TEXTURE_DUMPING_ENABLED)
+   if (state->textures)
+      texture_tracker_memory_load((TextureTracker *)state->ops->tracker(state->backend), state->textures);
+#endif
    memcpy(tt_coh_clean, state->clean, sizeof(state->clean));
    tt_coh_dax = state->x; tt_coh_day = state->y;
    tt_coh_daw = state->w; tt_coh_dah = state->h;

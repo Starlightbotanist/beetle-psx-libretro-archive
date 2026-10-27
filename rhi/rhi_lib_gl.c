@@ -1404,7 +1404,7 @@ static GLHistoryTile *gl_history_allocate(gl_renderer *renderer)
       if (!tile) return NULL;
       if (!gl_texture_init(&tile->image, 64 * renderer->internal_upscaling,
                64 * renderer->internal_upscaling, renderer->fb_out.internal_format))
-      { free(tile); return NULL; }
+      { glDeleteTextures(1, &tile->image.id); free(tile); return NULL; }
       renderer->history_bytes += (uint64_t)tile->image.width * tile->image.height *
             (renderer->fb_out.internal_format == GL_RGB5_A1 ? 2 :
              renderer->fb_out.internal_format == GL_RGBA16F ? 8 : 4);
@@ -7767,8 +7767,13 @@ bool rhi_gl_memory_snapshot_supported(void)
 {
    gl_renderer *renderer = static_renderer.state_data;
    return static_renderer.state != GL_STATE_INVALID && renderer &&
-      !renderer->texture_tracking_enabled &&
       (gl_caps.fp_glCopyImageSubData || gl_caps.fp_glBlitFramebuffer);
+}
+
+void *rhi_gl_memory_snapshot_tracker(void *snapshot)
+{
+   GLMemorySnapshot *state = (GLMemorySnapshot *)snapshot;
+   return state->owner->texture_tracking_enabled ? state->owner->tracker : NULL;
 }
 
 void rhi_gl_memory_snapshot_free(void *snapshot)
@@ -7791,30 +7796,6 @@ static void gl_snapshot_sources(gl_renderer *renderer, gl_texture **images)
    images[0] = &renderer->fb_texture;
    images[1] = &renderer->fb_out;
    images[2] = &renderer->palette_texture;
-}
-
-size_t rhi_gl_memory_snapshot_size(void)
-{
-   gl_texture *images[3];
-   size_t bytes = sizeof(GLMemorySnapshot);
-   unsigned i;
-   if (!rhi_gl_memory_snapshot_supported())
-      return 0;
-   gl_snapshot_sources(static_renderer.state_data, images);
-   for (i = 0; i < 3; i++)
-   {
-      unsigned pixel_bytes;
-      switch (images[i]->internal_format)
-      {
-         case GL_RGB5_A1: pixel_bytes = 2; break;
-         case GL_RGBA8:
-         case GL_DEPTH24_STENCIL8: pixel_bytes = 4; break;
-         case GL_RGBA16F: pixel_bytes = 8; break;
-         default: return 0;
-      }
-      bytes += (size_t)images[i]->width * images[i]->height * pixel_bytes;
-   }
-   return bytes + (size_t)images[1]->width * images[1]->height * 9 / 8;
 }
 
 void *rhi_gl_memory_snapshot_create(void)
@@ -8098,6 +8079,7 @@ static bool gl_checkpoint_copy(GLMemorySnapshot *state, bool load)
       renderer->palette_cache_valid = state->palette_valid;
       renderer->palette_cache_saved = state->palette_saved;
       renderer->analog_phase = state->analog_phase;
+      renderer->hd_handle = hd_handle_make_none();
    }
    else
    {

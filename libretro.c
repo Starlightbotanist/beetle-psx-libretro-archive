@@ -7631,36 +7631,9 @@ void retro_clear_memory_snapshots(void)
    GPU_MemorySnapshotTrim();
 }
 
-#if SIZE_MAX > UINT32_MAX
-#define MEMORY_CHECKPOINT_BUDGET ((size_t)4096 * 1024 * 1024)
-#else
-#define MEMORY_CHECKPOINT_BUDGET ((size_t)2048 * 1024 * 1024)
-#endif
-
-static size_t memory_checkpoint_capacity(void)
-{
-   size_t gpu = GPU_MemorySnapshotSize();
-   size_t bytes, reserve = 0;
-   if (!gpu || (PGXP_GetModes() & PGXP_VERTEX_CACHE))
-      return 0;
-   bytes = DEFAULT_STATE_SIZE + gpu + sizeof(MemoryCheckpoint);
-   if (rhi_intf_is_type() == RHI_SOFTWARE)
-      reserve = 2 * gpu;
-   if (PGXP_enabled())
-   {
-      size_t pgxp = PGXP_StateSize();
-      bytes += pgxp;
-      reserve += pgxp;
-   }
-   if (reserve >= MEMORY_CHECKPOINT_BUDGET)
-      return 0;
-   return (MEMORY_CHECKPOINT_BUDGET - reserve) / bytes;
-}
-
 static bool memory_checkpoint_supported(uint32_t max_live_states)
 {
-   size_t capacity = memory_checkpoint_capacity();
-   return max_live_states && capacity > max_live_states;
+   return max_live_states && GPU_MemorySnapshotSupported();
 }
 
 static void *memory_checkpoint_create(void)
@@ -7737,13 +7710,7 @@ static bool memory_checkpoint_save(void *checkpoint)
    uint8_t *next_data = NULL;
    size_t capacity;
    void *old_gpu, *old_pgxp;
-   MemoryCheckpoint *current;
-   size_t allocated = 1;
-   for (current = memory_checkpoints; current; current = current->next)
-      if (current->data || current->gpu || current->pgxp)
-         allocated++;
-   if (!state || allocated > memory_checkpoint_capacity() ||
-       !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
+   if (!state || !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
    if (!GPU_MemorySnapshotMatches(memory_staging.gpu))
    {
@@ -7814,6 +7781,8 @@ static bool memory_checkpoint_load(const void *checkpoint)
        !MainRAM || !PSX_CDC || !PSX_CPU || !PSX_FIO)
       return false;
    if (!GPU_MemorySnapshotPrepare(state->gpu))
+      return false;
+   if (state->pgxp && !PGXP_StatePrepare(state->pgxp))
       return false;
    memset(&st, 0, sizeof(st));
    st.data = state->data;

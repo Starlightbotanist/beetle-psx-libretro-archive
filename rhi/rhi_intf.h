@@ -28,7 +28,6 @@ enum force_renderer_type
 void *rhi_intf_memory_snapshot_create(void);
 void rhi_intf_memory_snapshot_free(enum rhi_renderer_type type, void *snapshot);
 bool rhi_intf_memory_snapshot_supported(void);
-size_t rhi_intf_memory_snapshot_size(void);
 bool rhi_intf_memory_snapshot_matches(void *snapshot);
 bool rhi_intf_memory_snapshot_prepare(void *snapshot);
 bool rhi_intf_memory_snapshot_save(void *snapshot);

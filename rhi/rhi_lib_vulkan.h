@@ -117,11 +117,11 @@ void rhi_vulkan_toggle_display(bool status);
 
 bool rhi_vulkan_has_software_renderer(void);
 bool rhi_vulkan_context_ready(void);
+void *rhi_vulkan_memory_snapshot_tracker(void *snapshot);
 
 void *rhi_vulkan_memory_snapshot_create(void);
 void rhi_vulkan_memory_snapshot_free(void *snapshot);
 bool rhi_vulkan_memory_snapshot_supported(void);
-size_t rhi_vulkan_memory_snapshot_size(void);
 bool rhi_vulkan_memory_snapshot_matches(void *snapshot);
 bool rhi_vulkan_memory_snapshot_prepare(void *snapshot);
 bool rhi_vulkan_memory_snapshot_save(void *snapshot);

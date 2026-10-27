@@ -5937,7 +5937,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
    typedef struct SaveState SaveState;
    enum { RENDERER_UPLOAD_RINGS = 8 };
    enum { RENDERER_IMAGE_CACHE = 32 };
-   enum { MEMORY_TILE_SIZE = 64, MEMORY_TILE_COLS = 16, MEMORY_TILE_COUNT = 128 };
+   enum { MEMORY_TILE_SIZE = 64, MEMORY_TILE_COLS = 16, MEMORY_TILE_COUNT = 128, MEMORY_DOMAINS = 3 };
    typedef struct MemoryTile
    {
       ImageHandle image;
@@ -6009,10 +6009,11 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
          ImageViewHandleVec scaled_views;
          FBAtlas atlas;
    uint32_t vram_gpu_written[VRAM_PROV_WORDS];
-   MemoryTile *memory_tiles[2][MEMORY_TILE_COUNT];
-   MemoryTile *memory_free[2];
-   bool memory_dirty[2][MEMORY_TILE_COUNT];
+   MemoryTile *memory_tiles[MEMORY_DOMAINS][MEMORY_TILE_COUNT];
+   MemoryTile *memory_free[MEMORY_DOMAINS];
+   bool memory_dirty[MEMORY_DOMAINS][MEMORY_TILE_COUNT];
    bool memory_active;
+   unsigned memory_users;
    uint64_t memory_bytes, memory_capture_bytes, memory_restore_bytes, memory_shared;
          bool texture_tracking_enabled;
          TextureTracker *tracker;
@@ -6872,8 +6873,25 @@ static void memory_tiles_dirty(Renderer *self, Domain domain, const TTRect *rect
    ny = min_(8u, ((rect->y & 63) + rect->height + 63) / MEMORY_TILE_SIZE);
    for (y = 0; y < ny; y++)
       for (x = 0; x < nx; x++)
-         self->memory_dirty[domain][(((rect->y / 64) + y) & 7) * MEMORY_TILE_COLS +
-            (((rect->x / 64) + x) & 15)] = true;
+      {
+         unsigned tile = (((rect->y / 64) + y) & 7) * MEMORY_TILE_COLS + (((rect->x / 64) + x) & 15);
+         self->memory_dirty[domain][tile] = true;
+         if (domain == Domain_Scaled && self->msaa > 1)
+            self->memory_dirty[2][tile] = true;
+      }
+}
+
+static Image *memory_live_image(Renderer *self, unsigned domain)
+{
+   return ih_get(domain == 2 ? &self->scaled_framebuffer_msaa :
+         domain == Domain_Scaled ? &self->scaled_framebuffer : &self->framebuffer);
+}
+
+static uint64_t memory_image_bytes(const Image *image)
+{
+   const ImageCreateInfo *info = image_get_create_info(image);
+   unsigned bytes = info->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+   return (uint64_t)info->width * info->height * info->samples * bytes;
 }
 
 static void memory_tile_release(Renderer *self, MemoryTile *tile)
@@ -6892,8 +6910,8 @@ static MemoryTile *memory_tile_allocate(Renderer *self, unsigned domain)
       self->memory_free[domain] = tile->next;
    else
    {
-      unsigned factor = domain == Domain_Scaled ? self->scaling : 1;
-      Image *live = ih_get(domain == Domain_Scaled ? &self->scaled_framebuffer : &self->framebuffer);
+      unsigned factor = domain == Domain_Unscaled ? 1 : self->scaling;
+      Image *live = memory_live_image(self, domain);
       ImageCreateInfo info = *image_get_create_info(live);
       tile = (MemoryTile *)calloc(1, sizeof(*tile));
       if (!tile)
@@ -6910,7 +6928,7 @@ static MemoryTile *memory_tile_allocate(Renderer *self, unsigned domain)
       }
       image_set_layout(ih_get(&tile->image), Layout_General);
       tile->domain = domain;
-      self->memory_bytes += (uint64_t)info.width * info.height * 4;
+      self->memory_bytes += memory_image_bytes(ih_get(&tile->image));
    }
    tile->refs = 1;
    tile->next = NULL;
@@ -6924,11 +6942,14 @@ static void memory_tiles_fini(Renderer *self)
       log_cb(RETRO_LOG_INFO, "[shared tiles] pool_bytes=%llu capture_bytes=%llu restore_bytes=%llu shared=%llu\n",
             (unsigned long long)self->memory_bytes, (unsigned long long)self->memory_capture_bytes,
             (unsigned long long)self->memory_restore_bytes, (unsigned long long)self->memory_shared);
-   for (d = 0; d < 2; d++)
+   for (d = 0; d < MEMORY_DOMAINS; d++)
    {
       MemoryTile *tile;
       for (i = 0; i < MEMORY_TILE_COUNT; i++)
+      {
          memory_tile_release(self, self->memory_tiles[d][i]);
+         self->memory_tiles[d][i] = NULL;
+      }
       while ((tile = self->memory_free[d]) != NULL)
       {
          self->memory_free[d] = tile->next;
@@ -6936,6 +6957,8 @@ static void memory_tiles_fini(Renderer *self)
          free(tile);
       }
    }
+   self->memory_bytes = self->memory_capture_bytes = self->memory_restore_bytes = self->memory_shared = 0;
+   self->memory_active = false;
 }
 
 static void renderer_init(Renderer *self,
@@ -20952,7 +20975,7 @@ typedef struct
 {
    Renderer *owner;
    ImageHandle palette;
-   MemoryTile *tiles[2][MEMORY_TILE_COUNT];
+   MemoryTile *tiles[MEMORY_DOMAINS][MEMORY_TILE_COUNT];
    FBAtlas atlas;
    RenderState state;
    uint32_t written[VRAM_PROV_WORDS];
@@ -20960,15 +20983,20 @@ typedef struct
    FilterMode filter;
    bool captured;
    int color_policy, dither_policy;
+   double analog_phase;
 } VulkanMemorySnapshot;
 
 extern enum dither_mode psx_gpu_dither_mode;
 
 bool rhi_vulkan_memory_snapshot_supported(void)
 {
-   return renderer && renderer->valid && !psx_hdr_active &&
-      renderer->msaa == 1 && renderer->scaling <= 16 &&
-      !renderer->texture_tracking_enabled && !adaptive_smoothing && !super_sampling;
+   return renderer && renderer->valid;
+}
+
+void *rhi_vulkan_memory_snapshot_tracker(void *snapshot)
+{
+   VulkanMemorySnapshot *state = (VulkanMemorySnapshot *)snapshot;
+   return state->owner->texture_tracking_enabled ? state->owner->tracker : NULL;
 }
 
 void rhi_vulkan_memory_snapshot_free(void *snapshot)
@@ -20977,19 +21005,12 @@ void rhi_vulkan_memory_snapshot_free(void *snapshot)
    unsigned d, i;
    if (!state)
       return;
-   for (d = 0; d < 2; d++)
+   for (d = 0; d < MEMORY_DOMAINS; d++)
       for (i = 0; i < MEMORY_TILE_COUNT; i++)
          memory_tile_release(state->owner, state->tiles[d][i]);
    ih_reset(&state->palette);
+   if (!--state->owner->memory_users) memory_tiles_fini(state->owner);
    free(state);
-}
-
-size_t rhi_vulkan_memory_snapshot_size(void)
-{
-   size_t pixels;
-   if (!rhi_vulkan_memory_snapshot_supported()) return 0;
-   pixels = (size_t)1024 * 512 * 4;
-   return sizeof(VulkanMemorySnapshot) + pixels + pixels * renderer->scaling * renderer->scaling + 1024;
 }
 
 void *rhi_vulkan_memory_snapshot_create(void)
@@ -21002,6 +21023,7 @@ void *rhi_vulkan_memory_snapshot_create(void)
    if (!state)
       return NULL;
    state->owner = renderer;
+   renderer->memory_users++;
    state->scaling = renderer->scaling;
    info = *image_get_create_info(ih_get(&renderer->palette_cache));
    info.levels = 1;
@@ -21046,19 +21068,19 @@ bool rhi_vulkan_memory_snapshot_prepare(void *snapshot)
 
 static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
 {
-   MemoryTile *next[2][MEMORY_TILE_COUNT] = {{ NULL }};
-   Image *live[2];
+   MemoryTile *next[MEMORY_DOMAINS][MEMORY_TILE_COUNT] = {{ NULL }};
+   Image *live[MEMORY_DOMAINS];
    CommandBuffer *cmd;
    VkOffset3D origin = { 0, 0, 0 };
    VkExtent3D palette_extent = { 256, 1, 1 };
-   unsigned d, i;
+   unsigned d, i, domains = renderer->msaa > 1 ? MEMORY_DOMAINS : 2;
    if (!rhi_vulkan_memory_snapshot_matches(state) || (load && !state->captured))
       return false;
    /* Emit CPU-side queues before taking a checkpoint or restoring over them. */
    if (!rhi_vulkan_memory_snapshot_prepare(state))
       return false;
    if (!load)
-      for (d = 0; d < 2; d++)
+      for (d = 0; d < domains; d++)
          for (i = 0; i < MEMORY_TILE_COUNT; i++)
          {
             MemoryTile *tile = renderer->memory_tiles[d][i];
@@ -21070,7 +21092,7 @@ static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
             else if (!(next[d][i] = memory_tile_allocate(renderer, d)))
             {
                unsigned dd, ii;
-               for (dd = 0; dd < 2; dd++)
+               for (dd = 0; dd < domains; dd++)
                   for (ii = 0; ii < MEMORY_TILE_COUNT; ii++)
                      memory_tile_release(renderer, next[dd][ii]);
                return false;
@@ -21081,17 +21103,16 @@ static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
    commandbuffer_barrier_simple(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
          VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-   live[0] = ih_get(&renderer->framebuffer);
-   live[1] = ih_get(&renderer->scaled_framebuffer);
-   for (d = 0; d < 2; d++)
+   for (d = 0; d < domains; d++) live[d] = memory_live_image(renderer, d);
+   for (d = 0; d < domains; d++)
       for (i = 0; i < MEMORY_TILE_COUNT; i++)
       {
-         unsigned factor = d == Domain_Scaled ? renderer->scaling : 1;
+         unsigned factor = d == Domain_Unscaled ? 1 : renderer->scaling;
          MemoryTile *tile = load ? state->tiles[d][i] : next[d][i];
          VkOffset3D offset = { (int32_t)(i % MEMORY_TILE_COLS * MEMORY_TILE_SIZE * factor),
             (int32_t)(i / MEMORY_TILE_COLS * MEMORY_TILE_SIZE * factor), 0 };
          VkExtent3D extent = { MEMORY_TILE_SIZE * factor, MEMORY_TILE_SIZE * factor, 1 };
-         uint64_t bytes = (uint64_t)extent.width * extent.height * 4;
+         uint64_t bytes = memory_image_bytes(ih_get(&tile->image));
          if (tile != renderer->memory_tiles[d][i] || renderer->memory_dirty[d][i])
          {
             commandbuffer_copy_image(cmd, load ? live[d] : ih_get(&tile->image),
@@ -21125,6 +21146,8 @@ static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
       renderer->atlas.listener = renderer;
       renderer->render_state = state->state;
       memcpy(renderer->vram_gpu_written, state->written, sizeof(state->written));
+      renderer->analog_phase = state->analog_phase;
+      ih_reset(&renderer->last_scanout);
    }
    else
    {
@@ -21133,6 +21156,7 @@ static bool vulkan_memory_snapshot_copy(VulkanMemorySnapshot *state, bool load)
       state->filter = (FilterMode)filter_mode;
       state->color_policy = (int)psx_internal_color_mode;
       state->dither_policy = (int)psx_gpu_dither_mode;
+      state->analog_phase = renderer->analog_phase;
       state->captured = true;
       memcpy(state->written, renderer->vram_gpu_written, sizeof(state->written));
    }

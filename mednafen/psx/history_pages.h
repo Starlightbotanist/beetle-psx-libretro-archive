@@ -33,7 +33,7 @@ static void history_pages_free(HistoryPages *state)
    free(state->pages);
    memset(state, 0, sizeof(*state));
 }
-static bool history_pages_save(HistoryPages *state, const uint16_t *words,
+static bool history_pages_save(HistoryPages *state, const void *data,
       size_t bytes)
 {
    HistoryPages next;
@@ -44,15 +44,20 @@ static bool history_pages_save(HistoryPages *state, const uint16_t *words,
    for (i = 0; i < next.count; i++)
    {
       HistoryPage *page = history_current.count == next.count ? history_current.pages[i] : NULL;
-      const uint16_t *src = words + i * HISTORY_WORDS;
+      const uint8_t *src = (const uint8_t *)data + i * 2 * HISTORY_WORDS;
       if (page && !checkpoint_dirty[i]) page->refs++;
       else
       {
          page = (HistoryPage *)calloc(1, sizeof(*page));
          if (!page) { history_pages_free(&next); return false; }
          page->refs = 1;
-         page->solid = src[0];
-         for (j = 1; j < HISTORY_WORDS && src[j] == src[0]; j++) {}
+         memcpy(&page->solid, src, sizeof(page->solid));
+         for (j = 1; j < HISTORY_WORDS; j++)
+         {
+            uint16_t word;
+            memcpy(&word, src + 2 * j, sizeof(word));
+            if (word != page->solid) break;
+         }
          if (j != HISTORY_WORDS)
          {
             page->words = (uint16_t *)malloc(2 * HISTORY_WORDS);
@@ -75,16 +80,19 @@ static bool history_pages_save(HistoryPages *state, const uint16_t *words,
    memset(checkpoint_dirty, 0, next.count);
    return true;
 }
-static void history_pages_load(const HistoryPages *state, uint16_t *words)
+static void history_pages_load(const HistoryPages *state, void *data)
 {
    size_t i, j;
    for (i = 0; i < state->count; i++)
    {
       HistoryPage *page = state->pages[i];
-      uint16_t *dst = words + i * HISTORY_WORDS;
+      uint8_t *dst = (uint8_t *)data + i * 2 * HISTORY_WORDS;
+      const uint8_t *solid = (const uint8_t *)&page->solid;
       if (history_current.count == state->count && history_current.pages[i] == page && !checkpoint_dirty[i]) continue;
       if (page->words) memcpy(dst, page->words, 2 * HISTORY_WORDS);
-      else for (j = 0; j < HISTORY_WORDS; j++) dst[j] = page->solid;
+      else if (solid[0] == solid[1]) memset(dst, solid[0], 2 * HISTORY_WORDS);
+      else for (j = 0; j < HISTORY_WORDS; j++)
+         memcpy(dst + 2 * j, &page->solid, sizeof(page->solid));
    }
    history_pages_free(&history_current);
    history_current.count = state->count;

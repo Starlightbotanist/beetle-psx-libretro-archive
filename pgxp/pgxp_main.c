@@ -64,21 +64,16 @@ typedef struct
 {
    uint8_t *data;
    void *memory;
+   void *vertices;
    uint32_t modes;
    bool captured;
 } PGXPState;
-
-size_t PGXP_StateSize(void)
-{
-   return sizeof(PGXPState) + PGXP_MemoryStateSize() + PGXP_CPUStateSize() +
-         PGXP_GTEStateSize() + PGXP_GPUStateSize();
-}
 
 void *PGXP_StateCreate(void)
 {
    PGXPState *state;
    size_t bytes;
-   if (!gMode || (gMode & PGXP_VERTEX_CACHE))
+   if (!gMode)
       return NULL;
    state = (PGXPState *)calloc(1, sizeof(*state));
    if (!state)
@@ -87,8 +82,10 @@ void *PGXP_StateCreate(void)
          PGXP_GTEStateSize() + PGXP_GPUStateSize();
    state->data = (uint8_t *)malloc(bytes);
    state->memory = PGXP_MemoryStateCreate();
+   if (gMode & PGXP_VERTEX_CACHE)
+      state->vertices = PGXP_VertexStateCreate();
    state->modes = gMode;
-   if (!state->data || !state->memory)
+   if (!state->data || !state->memory || ((gMode & PGXP_VERTEX_CACHE) && !state->vertices))
    {
       PGXP_StateFree(state);
       return NULL;
@@ -102,6 +99,7 @@ void PGXP_StateFree(void *snapshot)
    if (!state)
       return;
    PGXP_MemoryStateFree(state->memory);
+   PGXP_VertexStateFree(state->vertices);
    free(state->data);
    free(state);
 }
@@ -112,14 +110,14 @@ void PGXP_StateDiscard(void *snapshot)
    if (!state)
       return;
    PGXP_MemoryStateDiscard(state->memory);
+   PGXP_VertexStateDiscard(state->vertices);
    state->captured = false;
 }
 
 bool PGXP_StateMatches(const void *snapshot)
 {
    const PGXPState *state = (const PGXPState *)snapshot;
-   return state && state->data && state->memory && state->modes == gMode &&
-         !(gMode & PGXP_VERTEX_CACHE);
+   return state && state->data && state->memory && state->modes == gMode;
 }
 
 static void pgxp_state_transfer(PGXPState *state, bool load)
@@ -135,16 +133,27 @@ bool PGXP_StateSave(void *snapshot)
    PGXPState *state = (PGXPState *)snapshot;
    if (!PGXP_StateMatches(state) || !PGXP_MemoryStateSave(state->memory))
       return false;
+   if (state->vertices && !PGXP_VertexStateSave(state->vertices))
+      return false;
    pgxp_state_transfer(state, false);
    state->captured = true;
    return true;
 }
 
+bool PGXP_StatePrepare(void *snapshot)
+{
+   PGXPState *state = (PGXPState *)snapshot;
+   return PGXP_StateMatches(state) &&
+      (!state->vertices || PGXP_VertexStatePrepare(state->vertices));
+}
+
 bool PGXP_StateLoad(const void *snapshot)
 {
    PGXPState *state = (PGXPState *)snapshot;
-   if (!PGXP_StateMatches(state) || !state->captured)
+   if (!PGXP_StateMatches(state) || !state->captured || !PGXP_StatePrepare(state))
       return false;
+   if (state->vertices)
+      PGXP_VertexStateLoad(state->vertices);
    PGXP_MemoryStateLoad(state->memory);
    pgxp_state_transfer(state, true);
    return true;

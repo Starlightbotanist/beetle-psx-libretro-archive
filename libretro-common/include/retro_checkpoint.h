@@ -18,7 +18,7 @@
  * Failed save preserves previous contents. load never consumes the handle;
  * failure leaves emulation unchanged. Reset, ordinary loads and renderer
  * changes may invalidate contents; valid then returns false.
- * supported checks max_live_states plus any working storage without allocating.
+ * supported checks configuration without allocating; save may still run out of memory.
  * Set is_speculative to NULL; registration returns this frontend callback. */
 struct retro_checkpoint_interface
 {

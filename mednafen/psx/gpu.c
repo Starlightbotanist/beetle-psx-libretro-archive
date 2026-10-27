@@ -1348,22 +1348,6 @@ bool GPU_MemorySnapshotSupported(void)
    return rhi_intf_memory_snapshot_supported();
 }
 
-size_t GPU_MemorySnapshotSize(void)
-{
-   size_t hardware = 0;
-   if (!GPU_MemorySnapshotSupported())
-      return 0;
-   if (rhi_intf_is_type() != RHI_SOFTWARE)
-   {
-      hardware = rhi_intf_memory_snapshot_size();
-      if (!hardware)
-         return 0;
-   }
-   return sizeof(GPUMemorySnapshot) + hardware +
-         (rhi_intf_is_type() == RHI_SOFTWARE && GPU.upscale_shift ?
-          ((size_t)1024 * 512 * sizeof(uint16_t) << (2 * GPU.upscale_shift)) : 0);
-}
-
 void GPU_MemorySnapshotFree(void *snapshot)
 {
    GPUMemorySnapshot *state = (GPUMemorySnapshot *)snapshot;
