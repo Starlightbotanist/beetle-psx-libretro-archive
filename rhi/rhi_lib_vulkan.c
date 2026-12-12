@@ -23528,7 +23528,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
 
    /* Growing the render area writes the scaled color attachment. Native
     * texture reads use a separate image. Their dependencies are handled by
-    * the normal domain writes and resolves when that image is updated. */
+    * the normal domain writes and resolves when that image is updated.
+    * With PGXP depth testing, keep the original split: combining batches
+    * can reorder equal-depth polygons across texture states. */
    static bool fbatlas_sampled_in_render_pass(FBAtlas *self, const TTRect *rect)
    {
       unsigned xbegin = rect->x / BLOCK_WIDTH;
@@ -23536,10 +23538,13 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
       unsigned ybegin = rect->y / BLOCK_HEIGHT;
       unsigned yend   = (rect->y + rect->height - 1) / BLOCK_HEIGHT;
       unsigned x, y;
+      bool preserve_depth_order = psx_pgxp_depth_test;
 
       for (y = ybegin; y <= yend; y++)
          for (x = xbegin; x <= xend; x++)
-            if (fbatlas_block_test(self->pending_scaled_texture_read, x, y))
+            if (preserve_depth_order
+                  ? ((*fbatlas_info(self, x, y) & STATUS_TEXTURE_READ) != 0)
+                  : fbatlas_block_test(self->pending_scaled_texture_read, x, y))
                return true;
       return false;
    }
