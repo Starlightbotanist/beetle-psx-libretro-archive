@@ -2479,6 +2479,22 @@ static const patch_manager_value_t scus94228_geometry_values[] = {
    {"enabled", "ON", 0, 0, 0, 0, 0, 0, 0, PATCH_MANAGER_GEOMETRY_TRACKED}
 };
 
+/* The game scales the camera itself. There is no GTE scale word:
+ * applying the same factor to its projected vertices would widen twice. */
+static const patch_manager_value_t scus94228_widescreen_values[] = {
+   {"16:9", "16:9", 49152u, 0, 0, 0, 0}
+};
+
+static const patch_manager_write_t scus94228_widescreen_writes[] = {
+   /* Gnasty's Loot normally reserves 0x13000 bytes per packet buffer.
+    * Pass 0 to reserve the full 0x1c000 the wider draw can use. */
+   {0x80033274u, 0x24040000u, 0x24040001u},
+   /* Load 3/4 in the delay slot of the camera call. Geometry Correction
+    * replaces the call but passes k1 through to the same camera. */
+   {0x8001EDDCu, 0x241B0C00u, 0x00000000u},
+   {0x80033C90u, 0xA7BB0010u, 0xA7B10010u}
+};
+
 static const patch_manager_patch_t scus94228_patches[] = {
    {
       BEETLE_OPT(patch_scus94228_geometry),
@@ -2497,6 +2513,16 @@ static const patch_manager_patch_t scus94228_patches[] = {
       PATCH_MANAGER_STATE_KEPT | PATCH_MANAGER_PERSPECTIVE_PARAM,
       NULL, 0, NULL, NULL, 0, NULL, 0, {0, 0},
       scus94228_gone, COUNT(scus94228_gone)
+   },
+   {
+      BEETLE_OPT(patch_scus94228_widescreen),
+      "Widescreen",
+      "Widens the camera to 16:9 and removes the black borders above and "
+      "below the picture. Select Core Provided aspect ratio in the frontend.",
+      scus94228_widescreen_values, scus94228_widescreen_writes,
+      NULL, 0, 0, 0, NULL, 0, 0, 0,
+      COUNT(scus94228_widescreen_values), COUNT(scus94228_widescreen_writes),
+      NULL, 0, 0, PATCH_MANAGER_WIDESCREEN | PATCH_MANAGER_EXACT_WORDS
    }
 };
 
@@ -3278,6 +3304,13 @@ static uint32_t pm_read(const uint8_t *ram, uint32_t address)
       | ((uint32_t)p[3] << 24);
 }
 
+unsigned patch_manager_widescreen_border(void)
+{
+   /* Spyro draws 224 lines inside a 240-line NTSC display. */
+   return patch_manager_widescreen_scale && pm_game
+      && pm_game->patches == scus94228_patches ? 8u : 0u;
+}
+
 int patch_manager_widescreen_project(void)
 {
    return patch_manager_widescreen_word && *patch_manager_widescreen_word;
@@ -3423,7 +3456,7 @@ static int pm_words_are(const uint8_t *ram, const patch_manager_patch_t *p,
        * version had no word of its own */
       else if (pm_is_old_value(p, writes[i].value, word))
          patched = 1;
-      else if (word != writes[i].original
+      else if (word != writes[i].original && !(p->flags & PATCH_MANAGER_EXACT_WORDS)
             && pm_is_old_constant(writes[i].value, writes[i].original,
                word))
          patched = 1;
@@ -3670,6 +3703,24 @@ int patch_manager_frame(uint8_t *ram,
    {
       const patch_manager_patch_t *p = &pm_game->patches[i];
       const patch_manager_value_t *v = pm_value(i);
+
+      /* A state saved inside the 120% ending can already have the
+       * smaller buffers. Changing the call cannot resize them. Keep
+       * both camera and display at 4:3 until the game replaces them.
+       * A unit scale also keeps the global GTE hack out of this draw. */
+      if (v && p->writes == scus94228_widescreen_writes)
+      {
+         if (pm_read(ram, 0x800757D8u) == 14u
+               && pm_read(ram, 0x8007566Cu) == 3u
+               && pm_read(ram, 0x80076FD4u) - pm_read(ram, 0x80076F50u) == 0x13000u)
+         {
+            patch_manager_widescreen_scale  = 65536u;
+            patch_manager_widescreen_aspect = 4.0f / 3.0f;
+            v = NULL;
+         }
+         else if (patch_manager_widescreen_scale != v->param)
+            pm_update_widescreen();
+      }
 
       pm_gone(ram, p, code_written);
       if (!v)

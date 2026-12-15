@@ -6,7 +6,21 @@ walls and floors as the camera moves. The patch supplies its own PGXP
 settings. It needs neither 8 MiB RAM nor an overclock. Turning it off
 returns control to the usual PGXP options and compatibility settings.
 
-## What the patch changes
+**Patch Manager → Widescreen → 16:9** works independently of Geometry
+Correction. Use Core Provided aspect ratio in the frontend. The game
+scales the camera's horizontal axis by 3/4. The core keeps the active
+512 × 224 picture (lines 8 through 231) and presents it at 16:9. It
+sets aside the usual crop and widescreen hack while this option is on.
+Turn it off to restore your settings. No external cheat is needed.
+
+The [database correction](https://github.com/libretro/libretro-database/pull/1802)
+also changes the 120% ending's allocation. The wider camera can overflow
+the original pair of 76 KiB drawing buffers and stall the scene. The
+patch reserves the full 112 KiB per buffer that the game allows for
+drawing. When loading a state with the smaller buffers already in use,
+the camera and picture stay at 4:3 until the game replaces them.
+
+## What Geometry Correction changes
 
 The game draws two different meshes for nearby and distant terrain.
 Testing only the distance to each face's center can leave a gap between

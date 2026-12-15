@@ -362,6 +362,9 @@ typedef struct patch_manager_value
  * while the patch is in, for a disc of more than one game where only one
  * of them has the patch (the others and the disc's menu keep 4:3) */
 #define PATCH_MANAGER_WIDESCREEN_IN 2048u
+/* Accept only the listed instructions. Other immediates at these sites
+ * are not earlier settings of the patch. */
+#define PATCH_MANAGER_EXACT_WORDS 4096u
 /* The patch is an FPS unlock: the Unlocked FPS Type option applies to it
  * (patch_manager_set_fps_type) */
 #define PATCH_MANAGER_FPS_TYPE 32u
@@ -598,6 +601,9 @@ int patch_manager_widescreen_project(void);
 void patch_manager_set_widescreen_hint(uint32_t scale);
 /* The loaded game has a widescreen patch (PATCH_MANAGER_WIDESCREEN) */
 int patch_manager_has_widescreen(void);
+/* Lines to omit at each edge of a patch's NTSC picture, 0 for the
+ * user's own display settings. */
+unsigned patch_manager_widescreen_border(void);
 
 /* Vertical blanks a second the patches turned on and in the game's memory
  * run the console at, where its own rate is console */

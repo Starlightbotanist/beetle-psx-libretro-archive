@@ -496,6 +496,19 @@ static Deinterlacer deint;
 
 static MDFN_Surface *surf = NULL;
 
+/* A patch's framing replaces the scanline options while it is on.
+ * Keep the configured lines intact for a switch back to ordinary play. */
+static void apply_visible_scanlines(void)
+{
+   int border = (int)patch_manager_widescreen_border();
+   if (border)
+      GPU_set_visible_scanlines(border, 239 - border);
+   else
+      GPU_set_visible_scanlines(
+            MDFN_GetSettingI(content_is_pal ? "psx.slstartp" : "psx.slstart"),
+            MDFN_GetSettingI(content_is_pal ? "psx.slendp" : "psx.slend"));
+}
+
 /* Left edge of the picture in a line of *width dots, and *width cut
  * down to the picture, when overscan is cropped.  The line starts at GPU
  * clock 488 and spans 2800 clocks; what is kept is the window the GPU
@@ -504,8 +517,9 @@ static unsigned crop_line(unsigned *width)
 {
    uint32_t win;
    unsigned clock_div, start, w;
+   unsigned border = patch_manager_widescreen_border();
 
-   if (!crop_overscan)
+   if (!crop_overscan && !border)
       return 0;
 
    switch (*width)
@@ -528,6 +542,11 @@ static unsigned crop_line(unsigned *width)
    if (w > *width - start)
       w = *width - start;
 
+   if (border)
+   {
+      *width = w;
+      return start;
+   }
    *width = w - image_crop;
    return start - image_offset + (image_crop / 2);
 }
@@ -7440,6 +7459,7 @@ bool retro_load_game(const struct retro_game_info *info)
       patch_manager_set_options();
       patch_manager_check_variables();
       widescreen_resolve();
+      apply_visible_scanlines();
       check_cpu_freq_scale();
       check_gpu_overclock();
    }
@@ -7873,8 +7893,7 @@ void retro_run(void)
             break;
       }
 
-      GPU_set_visible_scanlines(MDFN_GetSettingI(content_is_pal ? "psx.slstartp" : "psx.slstart"),
-                                MDFN_GetSettingI(content_is_pal ? "psx.slendp" : "psx.slend"));
+      apply_visible_scanlines();
 
       apply_pgxp_settings();
 
@@ -8194,7 +8213,7 @@ void retro_run(void)
       // PSX core inserts padding on left and right (overscan). Optionally crop this.
       pix_offset = 0;
 
-      if (crop_overscan)
+      if (crop_overscan || patch_manager_widescreen_border())
       {
          pix_offset = crop_line(&width);
 

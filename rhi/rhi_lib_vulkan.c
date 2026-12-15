@@ -24889,24 +24889,29 @@ static bool renderer_update_scanout_options(Renderer *self, bool temporal)
    ScanoutFilter mdec_filter = state->scanout_mode == ScanoutMode_BGR24 && mdec_yuv ?
       ScanoutFilter_MDEC_YUV : ScanoutFilter_None;
 
+   int overscan = vulkan_crop_overscan, offset = image_offset_cycles;
+   unsigned crop = image_crop;
+   int first = initial_scanline, last = last_scanline;
+
+   rhi_common_patch_crop(&overscan, &offset, &crop, &first, &last);
    if (state->scanout_filter == filter &&
        state->scanout_mdec_filter == mdec_filter &&
        state->adaptive_smoothing == adaptive_smoothing &&
-       state->crop_overscan == vulkan_crop_overscan &&
-       state->image_crop == image_crop &&
-       state->offset_cycles == image_offset_cycles &&
-       state->slstart == initial_scanline && state->slend == last_scanline &&
+       state->crop_overscan == overscan &&
+       state->image_crop == crop &&
+       state->offset_cycles == offset &&
+       state->slstart == first && state->slend == last &&
        state->slstart_pal == initial_scanline_pal && state->slend_pal == last_scanline_pal)
       return false;
 
    state->scanout_filter = filter;
    state->scanout_mdec_filter = mdec_filter;
    state->adaptive_smoothing = adaptive_smoothing;
-   state->crop_overscan = vulkan_crop_overscan;
-   state->image_crop = image_crop;
-   state->offset_cycles = image_offset_cycles;
-   state->slstart = initial_scanline;
-   state->slend = last_scanline;
+   state->crop_overscan = overscan;
+   state->image_crop = crop;
+   state->offset_cycles = offset;
+   state->slstart = first;
+   state->slend = last;
    state->slstart_pal = initial_scanline_pal;
    state->slend_pal = last_scanline_pal;
    ih_reset(&self->last_scanout);
