@@ -655,7 +655,96 @@ static void geometry_perspective_test(uint8_t *ram,
    frame(ram);
    off_again = !rd32(ram, geometry->param_address);
    check(off && on && off_again,
-         "Burning Road's whole faces follow the core's perspective");
+         "whole faces follow the core's perspective");
+   patch_manager_set_game(NULL);
+}
+
+/* Geometry Correction is one switch. It owns the frame hook, the two
+ * terrain passes and the budget for changes to drawing decisions. */
+static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *p = &game->patches[0];
+   uint32_t start = 0x80820000u;
+   uint32_t limit = start + 0x60000u;
+
+   check(game->num_patches == 1 && !strcmp(p->label, "Geometry Correction")
+         && !p->default_value && p->num_values == 1
+         && !strcmp(p->values[0].value, "enabled")
+         && !strcmp(p->values[0].label, "ON"),
+         "Spyro offers one Geometry Correction switch, off by default");
+   patch_manager_set_game(game);
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   patch_manager_set_ram_size(0x200000u);
+   memset(ram, 0, RAM_SIZE);
+   memset(unit_pmem, 0, PATCH_MANAGER_MEM_SIZE);
+   plant(ram, p);
+   wr32(ram, 0x800269ccu, 0x4a180001u);
+   patch_manager_select(0, "internal");
+   check(patch_manager_geometry() == PATCH_MANAGER_GEOMETRY_TRACKED,
+         "the Internal preview selects the complete patch");
+   patch_manager_select(0, "pgxp");
+   check(patch_manager_geometry() == PATCH_MANAGER_GEOMETRY_TRACKED,
+         "the PGXP preview selects the complete patch");
+   patch_manager_select(0, "unknown");
+   check(!patch_manager_geometry(), "an unknown value is off");
+   patch_manager_select(0, "enabled");
+   patch_manager_set_memory(NULL, 0);
+   frame(ram);
+   check(!patch_manager_geometry() && sites_are(ram, p, 0),
+         "no geometry option takes effect without patch memory");
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   frame(ram);
+   check(patch_manager_geometry() == PATCH_MANAGER_GEOMETRY_TRACKED &&
+         sites_are(ram, p, 1), "restoring patch memory activates the selection");
+   check(rd32(ram, 0x80025b68u) == 0x20210300u &&
+         rd32(ram, 0x80026224u) == 0x2273ffa0u,
+         "both terrain tests use the wider overlap");
+   check(rd32(ram, 0x80026a84u) == PATCH_MANAGER_RTPS_X16 &&
+         rd32(ram, 0x800269ccu) == 0x4a180001u &&
+         rd32(ram, 0x80028d34u) != 0x18200044u,
+         "only the repeated projection gets the depth tag");
+
+   wr32(ram, p->state_address, 2);
+   wr32(ram, 0x800757b0u, start);
+   wr32(ram, 0x80075710u, limit);
+   wr32(ram, 0x80075780u, 0x801a3bb0u);
+   check(!patch_manager_take_winding(ram), "wait for the relocated frame");
+   wr32(ram, 0x80075780u, limit);
+   check(patch_manager_take_winding(ram) && rd32(ram, p->state_address) == 1,
+         "one correction spends one decision");
+   patch_manager_set_ram_size(0x800000u);
+   wr32(ram, 0x800757b0u, 0x80400000u);
+   wr32(ram, 0x80075710u, 0x80460000u);
+   wr32(ram, 0x80075780u, 0x80460000u);
+   check(!patch_manager_take_winding(ram),
+         "wait for an old expanded RAM draw to finish");
+   wr32(ram, 0x800757b0u, start);
+   wr32(ram, 0x80075710u, limit);
+   wr32(ram, 0x80075780u, limit);
+   wr32(ram, 0x800758b0u, 1);
+   check(!patch_manager_take_winding(ram), "stop after an arena overflow");
+   wr32(ram, 0x800758b0u, 0);
+   wr32(ram, 0x80075710u, start + 0x3fffu);
+   check(!patch_manager_take_winding(ram) && rd32(ram, p->state_address) == 1,
+         "leave sprite records their space without spending the budget");
+   wr32(ram, 0x80075710u, start + 0x4000u);
+   check(patch_manager_take_winding(ram) && !patch_manager_take_winding(ram),
+         "use the last decision at the exact margin, then stop");
+   wr32(ram, p->state_address, 1);
+   patch_manager_set_memory(NULL, 0);
+   check(!patch_manager_geometry() && !patch_manager_take_winding(ram),
+         "losing patch memory suspends winding immediately");
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   frame(ram);
+   check(patch_manager_take_winding(ram), "the restored frame keeps its budget");
+
+   wr32(ram, p->state_address, 1);
+   patch_manager_select(0, "disabled");
+   frame(ram);
+   check(!patch_manager_geometry() && !patch_manager_take_winding(ram) &&
+         sites_are(ram, p, 0) && rd32(ram, 0x800757b0u) == start,
+         "off restores all instructions and leaves the current arena alone");
+   patch_manager_set_ram_size(0x200000u);
    patch_manager_set_game(NULL);
 }
 
@@ -969,6 +1058,11 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
    with_image_read_test(game);
    patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
    check(!patch_manager_find("XXXX-00000"), "an unknown serial has no patches");
+   if (!strcmp(serial, "SCUS-94228"))
+   {
+      spyro_geometry_test(ram, game);
+      geometry_perspective_test(ram, game);
+   }
    if (!strcmp(serial, "SLUS-00324") || !strcmp(serial, "SLES-00345")
          || !strcmp(serial, "SLPS-00518"))
    {
@@ -1148,6 +1242,7 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
       /* Geometry Correction: the setting is the game's, and off is none */
       if (p->values[0].geometry)
       {
+         patch_manager_set_game(game);
          for (i = 0; i < p->num_values; i++)
          {
             patch_manager_select(n, p->values[i].value);
@@ -2060,7 +2155,15 @@ static void scan_options(const struct retro_core_options_v2 *o)
    for (d = o->definitions; d && d->key; d++)
       if (opt_key && !strcmp(d->key, opt_key) && d->category_key
             && !strcmp(d->category_key, "patch_manager"))
+      {
          saw_option = 1;
+         if (opt_game && !strcmp(opt_game->serial, "SCUS-94228"))
+            check(d->values[0].value && !strcmp(d->values[0].value, "disabled")
+                  && d->values[0].label && !strcmp(d->values[0].label, "OFF")
+                  && d->values[1].value && !strcmp(d->values[1].value, "enabled")
+                  && d->values[1].label && !strcmp(d->values[1].label, "ON")
+                  && !d->values[2].value, "the frontend receives only OFF and ON");
+      }
 }
 
 /* the turns the core says it passed, as a game is unloaded */

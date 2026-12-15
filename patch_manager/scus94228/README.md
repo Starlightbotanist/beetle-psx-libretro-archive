@@ -1,0 +1,61 @@
+# Spyro the Dragon (USA) · SCUS-94228
+
+**Patch Manager → Geometry Correction** is off by default. Turn it on to
+keep the distant ground behind the detailed terrain and to stabilize
+walls and floors as the camera moves. The patch supplies its own PGXP
+settings. It needs neither 8 MiB RAM nor an overclock. Turning it off
+returns control to the usual PGXP options and compatibility settings.
+
+## What the patch changes
+
+The game draws two different meshes for nearby and distant terrain.
+Testing only the distance to each face's center can leave a gap between
+their edges. The patch starts the distant mesh two bands earlier in both
+the sector and face tests, keeping the draw limit and ordering bias.
+The textured ground still draws in front.
+
+Spyro packs screen coordinates with clipping flags, copies them through
+CPU registers, and projects some corners more than once. The patch uses
+PGXP memory and CPU tracking so vertices on the same pixel can keep
+different depths. It requests fractional projection of all three axes.
+It uses both the rotation matrix and stored depth scale. A marked RTPS
+supplies a new screen position at 16 times the original scale. Its
+depth is converted back to the first projection's units.
+
+On a hardware renderer the perspective flag lets the game keep projected
+face centers and skip splits that hide affine texture distortion. Close
+to a wall, even a partly visible triangle can exceed the GPU's size
+limits. Keep the game's split if any triangle edge spans at least 1024
+pixels horizontally or 512 vertically. The test uses the native screen
+coordinates and the same diagonal the GPU uses for quads.
+
+Near-plane clipping stays in place. Both paths pack signed coordinates
+the same way at the boundary between the close and main passes.
+
+## Recovering thin faces
+
+NCLIP tests which way a face points. The game also uses it for clipping
+and logic. Only the 31 drawing sites in scus94228_geometry_writes carry
+the marker for corrected winding. They use the wrapped screen positions
+the GPU sees and require three distinct projections. A correction keeps
+the native magnitude, using one for a triangle that rounded to zero.
+
+Recovered faces need room for GPU commands. The frame hook selects one
+of two 384 KiB buffers in patch memory. Packets grow upwards and sprites
+downwards. An overflow, less than 16 KiB between the cursors, or an
+exhausted budget of 4,096 corrections stops recovery for that frame.
+The budget is part of emulated memory. Changing the option leaves the
+current frame and any outstanding DMA using their existing buffers.
+
+## Maintenance
+
+The serial table in patch_manager.c owns the original instructions,
+replacement words and addresses of earlier hooks. Keep previous hooks
+available when moving the code so a saved instruction stream can finish.
+The assembly and linker script own the buffer layout and entry points.
+
+Run `python build.py <binutils-directory>` with GNU MIPS binutils.
+The tool prefix defaults to `mipsel-none-elf-` and can be set with
+`--prefix`. The core builds from the checked-in geometry_code.h.
+The Patch Manager tests cover the switch, restored mappings, perspective
+flag and packet limits. The PGXP tests cover projection and winding.

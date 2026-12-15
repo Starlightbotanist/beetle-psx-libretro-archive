@@ -2400,6 +2400,106 @@ BURNING_ROAD_PATCHES(jp, JP)
 
 /* ---------------------------------------------------------------------- */
 
+/* Spyro the Dragon (USA). The frame selects one of two larger GPU packet
+ * arenas before setting up the camera. The marked NCLIPs are the game's
+ * drawing decisions. Integer rounding can erase or reverse the winding
+ * of a face, so use the verified projections at these decisions. */
+#include "scus94228/geometry_code.h"
+
+#define SPYRO_NCLIP(address, emitter) \
+   {address, PATCH_MANAGER_NCLIP_WORD | ((emitter) << 8), 0x4b400006u}
+
+static const patch_manager_write_t scus94228_geometry_writes[] = {
+   {0x8001EDD8u, JAL(SPYRO_GEOMETRY_CODE), 0x0C00CF14u},
+   /* The untextured terrain and the nearer textured terrain are
+    * different meshes. Their face centres can straddle the switch
+    * without their edges meeting. Start the far mesh two more bands
+    * early, in both the sector test (depth / 16) and the face test
+    * (depth / 128). Keep the far draw limit and its ordering bias:
+    * the textured ground still draws over the overlap. */
+   {0x80025B68u, 0x20210300u, 0x20210100u},
+   {0x80026224u, 0x2273FFA0u, 0x2273FFE0u},
+   /* Optional terrain splits for affine textures. The near-plane
+    * checks before these branches still send faces for clipping. */
+   {0x80026D34u, J(SPYRO_QUAD), 0x1D600020u},
+   {0x80027284u, J(SPYRO_TRIANGLE), 0x1D600022u},
+   /* Leave the projected centres in the two subdivision passes. */
+   {0x80027B3Cu, J(SPYRO_CENTRE), 0x18200024u},
+   {0x80028D34u, J(SPYRO_CENTRES), 0x18200044u},
+   /* Here the game projects the same point again in sixteenth units,
+    * keeping its first SZ but taking the new SXY. */
+   {0x80026A84u, PATCH_MANAGER_RTPS_X16, 0x4A180001u},
+   /* Each close pass has a prologue and a loop for scaled vertices. */
+#define SPYRO_PACK(site, target) {site, J(target), J((site) + 0x14u)}
+   SPYRO_PACK(0x80027A38u, SPYRO_PACK_0),
+   SPYRO_PACK(0x80027AB8u, SPYRO_PACK_1),
+   SPYRO_PACK(0x80028154u, SPYRO_PACK_2),
+   SPYRO_PACK(0x800281D4u, SPYRO_PACK_3),
+   SPYRO_PACK(0x80028C28u, SPYRO_PACK_4),
+   SPYRO_PACK(0x80028CA8u, SPYRO_PACK_5),
+   SPYRO_PACK(0x80029984u, SPYRO_PACK_6),
+   SPYRO_PACK(0x80029A04u, SPYRO_PACK_7),
+#undef SPYRO_PACK
+   /* Actors and secondary actors. */
+   SPYRO_NCLIP(0x8002008cu, 0), SPYRO_NCLIP(0x800200e0u, 0),
+   SPYRO_NCLIP(0x80020384u, 0),
+   SPYRO_NCLIP(0x80021858u, 1), SPYRO_NCLIP(0x800218a0u, 1),
+   SPYRO_NCLIP(0x80021b60u, 1),
+   /* Sprite primitive queue and Spyro's model. */
+   SPYRO_NCLIP(0x80023328u, 2), SPYRO_NCLIP(0x80023354u, 2),
+   SPYRO_NCLIP(0x80023560u, 2), SPYRO_NCLIP(0x80023760u, 2),
+   SPYRO_NCLIP(0x80024cecu, 3), SPYRO_NCLIP(0x80024d1cu, 3),
+   SPYRO_NCLIP(0x80024ef0u, 3), SPYRO_NCLIP(0x800251a8u, 3),
+   /* World chunk polygons and their subdivision paths. */
+   SPYRO_NCLIP(0x80026418u, 4), SPYRO_NCLIP(0x80026448u, 4),
+   SPYRO_NCLIP(0x80026618u, 4), SPYRO_NCLIP(0x80026c44u, 4),
+   SPYRO_NCLIP(0x80026c88u, 4), SPYRO_NCLIP(0x800271ecu, 4),
+   SPYRO_NCLIP(0x80027e08u, 4), SPYRO_NCLIP(0x80027e40u, 4),
+   SPYRO_NCLIP(0x800284ecu, 4), SPYRO_NCLIP(0x80029308u, 4),
+   SPYRO_NCLIP(0x80029340u, 4), SPYRO_NCLIP(0x80029f40u, 4),
+   /* Flame trail and actor drop shadows. Portal sky uses NCLIP to
+    * classify vertices for clipping, and keeps the integer result. */
+   SPYRO_NCLIP(0x80059090u, 5), SPYRO_NCLIP(0x800590f4u, 5),
+   SPYRO_NCLIP(0x80059158u, 5), SPYRO_NCLIP(0x800591bcu, 5),
+   SPYRO_NCLIP(0x8005a2e0u, 5)
+};
+
+#undef SPYRO_NCLIP
+
+static const uint32_t scus94228_old_code[] = {
+   0x80810000u, 0x80811000u, 0x80812000u, 0x80812100u, 0x80812200u
+};
+
+static const patch_manager_write_t scus94228_gone[] = {
+   /* The stepping-stone preview branched here into its own code. */
+   {0x800200f4u, 0, 0x05c0000eu}
+};
+
+static const patch_manager_value_t scus94228_geometry_values[] = {
+   {"enabled", "ON", 0, 0, 0, 0, 0, 0, 0, PATCH_MANAGER_GEOMETRY_TRACKED}
+};
+
+static const patch_manager_patch_t scus94228_patches[] = {
+   {
+      BEETLE_OPT(patch_scus94228_geometry),
+      "Geometry Correction",
+      "Closes gaps in distant terrain and keeps walls and ground steady. "
+      "Uses its own PGXP settings while enabled. Hardware renderers also "
+      "draw textures in perspective.",
+      scus94228_geometry_values,
+      scus94228_geometry_writes,
+      spyro_geometry_code, SPYRO_GEOMETRY_CODE,
+      SPYRO_WINDING_BUDGET, SPYRO_GEOMETRY_PARAM,
+      scus94228_old_code, COUNT(scus94228_old_code),
+      COUNT(spyro_geometry_code), 1,
+      COUNT(scus94228_geometry_values), COUNT(scus94228_geometry_writes),
+      NULL, 0, 0,
+      PATCH_MANAGER_STATE_KEPT | PATCH_MANAGER_PERSPECTIVE_PARAM,
+      NULL, 0, NULL, NULL, 0, NULL, 0, {0, 0},
+      scus94228_gone, COUNT(scus94228_gone)
+   }
+};
+
 /* The test lane's (tools/patch_manager): a patch of no game, with which
  * the lane's own programs see the console keep its time at every setting
  * (PATCH_MANAGER_STOCK_TIME) on an NTSC and on a PAL console. Its serials
@@ -2517,6 +2617,7 @@ static const patch_manager_patch_t lane_patches[] = {
 };
 
 static const patch_manager_game_t patch_manager_games[] = {
+   {"SCUS-94228", scus94228_patches, COUNT(scus94228_patches)},
    {"SCUS-94300", scus94300_patches, COUNT(scus94300_patches)},
    {"SCES-00001", sces00001_patches, COUNT(sces00001_patches)},
    {"SLPS-00001", slps00001_patches, COUNT(slps00001_patches)},
@@ -2936,6 +3037,10 @@ void patch_manager_select(unsigned patch, const char *value)
    if (value && (!(p->flags & PATCH_MANAGER_EXPANSION_RAM)
          || pm_ram_size >= 0x800000u))
    {
+      /* Accept either preview setting when supplied by the frontend. */
+      if (p->values == scus94228_geometry_values &&
+            (!strcmp(value, "internal") || !strcmp(value, "pgxp")))
+         value = "enabled";
       values = patch_manager_values(p, &n);
       for (i = 0; i < n; i++)
          if (!strcmp(values[i].value, value))
@@ -3193,6 +3298,32 @@ static void pm_write(uint8_t *ram, uint32_t address, uint32_t value)
    p[1]       = (uint8_t)(value >> 8);
    p[2]       = (uint8_t)(value >> 16);
    p[3]       = (uint8_t)(value >> 24);
+}
+
+/* Spyro emits packets upwards and sprites downwards in each frame's
+ * arena. Charge only an actual winding change, once there is room for
+ * it. The budget belongs to the frame and survives a state load. */
+int patch_manager_take_winding(uint8_t *ram)
+{
+   uint32_t limit, cursor, sprites, budget;
+
+   if (!pm_game || pm_game->patches != scus94228_patches || !pm_value_in(0))
+      return 0;
+   limit = pm_read(ram, 0x80075780u);
+   if (limit != SPYRO_ARENA_FIRST + SPYRO_ARENA_SIZE &&
+         limit != SPYRO_ARENA_SECOND + SPYRO_ARENA_SIZE)
+      return 0;
+   cursor = pm_read(ram, 0x800757b0u);
+   sprites = pm_read(ram, 0x80075710u);
+   if (cursor < limit - SPYRO_ARENA_SIZE || sprites > limit ||
+         sprites <= cursor || sprites - cursor < 0x4000u ||
+         pm_read(ram, 0x800758b0u))
+      return 0;
+   budget = pm_read(ram, SPYRO_WINDING_BUDGET);
+   if (!budget || budget > SPYRO_WINDING_MAX)
+      return 0;
+   pm_write(ram, SPYRO_WINDING_BUDGET, budget - 1);
+   return 1;
 }
 
 /* Is from in this version's code, its first stretch or its second */
