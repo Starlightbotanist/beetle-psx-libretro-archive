@@ -773,14 +773,7 @@ void WriteMem(PGXP_value* value, uint32_t addr)
 
 void WriteMem16(PGXP_value* src, uint32_t addr)
 {
-	PGXP_value* dest = NULL;
-	uint32_t paddr = pgxp_mem_convert_address(addr);
-
-	if (paddr < InvalidAddress)
-	{
-		/* Materialize both halves before preserving the untouched half. */
-		dest = PtrFromPacked(paddr);
-	}
+	PGXP_value* dest = PGXP_GetMemForWrite(addr);
 
 	if (dest)
 	{
@@ -811,17 +804,22 @@ void WriteMem16(PGXP_value* src, uint32_t addr)
 		}
 
 		dest->value = pVal.d;
-		dest->flags &= ~PGXP_VALUE_TAGS;
 
-		/* overwrite z/w if valid */
-		if (src->compFlags[2] == VALID)
+		/* Only the untouched coordinate survives from the old word.
+		 * A game can reuse a projected packet for a flat sprite. Carry
+		 * depth and its projection ID together from the stored half. */
+		dest->flags &= VALID_01;
+		dest->gFlags = 0;
+		if ((src->flags & (VALID_0 | VALID_2)) == (VALID_0 | VALID_2))
 		{
+			dest->flags |= VALID_2;
 			dest->z = src->z;
-			dest->compFlags[2] = src->compFlags[2];
+			dest->count = src->count;
 		}
-
-
-		/*dest->valid = dest->valid && src->valid; */
-		dest->gFlags |= src->gFlags;				/* inherit flags from both values (?) */
+		else
+		{
+			dest->z = 0.f;
+			dest->count = 0;
+		}
 	}
 }
