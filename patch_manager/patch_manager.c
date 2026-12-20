@@ -2484,26 +2484,16 @@ static const patch_manager_value_t scus94228_geometry_values[] = {
    {"enabled", "ON", 0, 0, 0, 0, 0, 0, 0, PATCH_MANAGER_GEOMETRY_TRACKED}
 };
 
-/* The camera matrix starts with X = 1 in the delay slot of the call
- * to the game's cosine routine. Set X in Q12 and tail-call that same
- * routine. Its result replaces v0. No GTE scale word: the game already
- * projects the wider scene, including the vertices it clips itself. */
-#define SPYRO_WS_CODE  0x80813000u
-#define SPYRO_WS_PARAM 0x80812FFCu
-static const uint32_t scus94228_widescreen_code[] = {
-   0x3C028081u, /* lui v0, 0x8081 */
-   0x8C422FFCu, /* lw v0, 0x2ffc(v0) */
-   0x00000000u, /* load delay */
-   0x00021102u, /* srl v0, v0, 4 */
-   J(0x80016CB0u),
-   0xA7A20010u  /* sh v0, 0x10(sp) */
-};
+/* Spyro projects the wider world itself. Correct its separate overlay
+ * before the game joins the two lists. No GTE scale word. */
+#include "scus94228/widescreen_code.h"
 
 static const patch_manager_write_t scus94228_widescreen_writes[] = {
    /* Gnasty's Loot normally reserves 0x13000 bytes per packet buffer.
     * Pass 0 to reserve the full 0x1c000 the wider draw can use. */
    {0x80033274u, 0x24040000u, 0x24040001u},
-   {0x80033C8Cu, JAL(SPYRO_WS_CODE), JAL(0x80016CB0u)}
+   {0x80033C8Cu, JAL(SPYRO_WIDESCREEN_CODE), JAL(0x80016CB0u)},
+   {0x80016784u, J(SPYRO_OVERLAY), 0x3C028007u}
 };
 
 /* The 16:9 preview passed the scale in k1 through two delay slots. */
@@ -2534,12 +2524,13 @@ static const patch_manager_patch_t scus94228_patches[] = {
    {
       BEETLE_OPT(patch_scus94228_widescreen),
       "Widescreen (Restart)",
-      "Widens the camera and removes the black borders above and below "
-      "the picture. Auto follows Widescreen (Hint). Use Core Provided "
+      "Widens the view, removes the black borders above and below, and "
+      "keeps menus and counters in proportion. Auto follows "
+      "Widescreen (Hint). Use Core Provided "
       "aspect ratio in the frontend.",
       pm_widescreen_values, scus94228_widescreen_writes,
-      scus94228_widescreen_code, SPYRO_WS_CODE, 0, SPYRO_WS_PARAM,
-      NULL, 0, COUNT(scus94228_widescreen_code), 0,
+      spyro_widescreen_code, SPYRO_WIDESCREEN_CODE, 0, SPYRO_WS_PARAM,
+      NULL, 0, COUNT(spyro_widescreen_code), 0,
       COUNT(pm_widescreen_values), COUNT(scus94228_widescreen_writes),
       NULL, 0, 0, PATCH_MANAGER_WIDESCREEN | PATCH_MANAGER_EXACT_WORDS,
       NULL, 0, PM_WIDESCREEN_AUTO

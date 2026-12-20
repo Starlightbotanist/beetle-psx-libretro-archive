@@ -6,5 +6,7 @@ SECTIONS
    spyro_geometry_param = 0x808123fc;
    . = 0x80812400;
    .text : { *(.text) }
+   spyro_ws_param = 0x80812ffc;
+   .widescreen 0x80813000 : { *(.widescreen) }
    /DISCARD/ : { *(*) }
 }

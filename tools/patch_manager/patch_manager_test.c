@@ -710,6 +710,12 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
          "restore a cleared frame hook when only widescreen is on");
    frame(ram);
    check(!written_calls, "the shared hook stays in without rewrites");
+   /* A restored camera-only version has no overlay entry or code. */
+   wr32(ram, 0x80016784u, 0x3c028007u);
+   wr32(ram, wide->code_address + 24u, 0);
+   frame(ram);
+   check(sites_are(ram, wide, 1) && code_is(ram, wide),
+         "the camera-only version gains the overlay hook and its code");
    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
       patch_manager_set_widescreen_hint(cases[i].scale);

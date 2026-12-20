@@ -30,6 +30,21 @@ patch reserves the full 112 KiB per buffer that the game allows for
 drawing. When loading a state with the smaller buffers already in use,
 the camera and picture stay at 4:3 until the game replaces them.
 
+## Menus and HUD
+
+The animated world stays wide behind the title and save slots. At the
+start of the ordering table join, Spyro still has a separate list of
+foreground packets. The patch adjusts their X coordinates about the
+centre, or about the left and right edges for the top HUD. Flight
+targets share the left edge. Inventory remains a single centred panel.
+
+Only the current frame's foreground packets are changed, before they
+are linked to the world and sent to the GPU. The four strips that
+replay the paused scene, full-width fills and the projected fan stay
+wide. Rounding X down keeps the one-pixel overlap of the mirrored
+save panels. At wide aspects the game's integer coordinates leave
+fewer horizontal samples for small text.
+
 ## What Geometry Correction changes
 
 The game draws two different meshes for nearby and distant terrain.
@@ -67,8 +82,7 @@ the native magnitude, using one for a triangle that rounded to zero.
 Both recovered faces and a wider camera need room for GPU commands.
 Either option enables the same frame hook to select one of two 384 KiB
 buffers in patch memory. Widescreen alone leaves PGXP and winding
-unchanged. Packets grow upwards and sprites
-downwards. An overflow, less than 16 KiB between the cursors, or an
+unchanged. Packets grow upwards and sprites downwards. An overflow, less than 16 KiB between the cursors, or an
 exhausted budget of 4,096 corrections stops recovery for that frame.
 The budget is part of emulated memory. Changing the option leaves the
 current frame and any outstanding DMA using their existing buffers.
@@ -82,6 +96,6 @@ The assembly and linker script own the buffer layout and entry points.
 
 Run `python build.py <binutils-directory>` with GNU MIPS binutils.
 The tool prefix defaults to `mipsel-none-elf-` and can be set with
-`--prefix`. The core builds from the checked-in geometry_code.h.
+`--prefix`. The core builds from the checked-in geometry_code.h and widescreen_code.h.
 The Patch Manager tests cover the switch, restored mappings, perspective
 flag and packet limits. The PGXP tests cover projection and winding.
