@@ -55,8 +55,8 @@ packet:
 	bnez	$t8, done
 	 andi	$t8, $t1, 3
 	bnez	$t8, done
-	 addiu	$t8, $t1, 4
-	sltu	$t8, $t5, $t8
+	 addiu	$v0, $t1, 4	/* first word after the tag */
+	sltu	$t8, $t5, $v0
 	bnez	$t8, done
 	 nop
 	lw	$a1, 0($t1)
@@ -64,8 +64,7 @@ packet:
 	srl	$t8, $a1, 24
 	beqz	$t8, next
 	 sll	$t8, $t8, 2
-	addu	$t8, $t8, $t1
-	addiu	$t8, $t8, 4
+	addu	$t8, $t8, $v0
 	sltu	$v0, $t5, $t8
 	bnez	$v0, done
 	 nop
@@ -92,9 +91,11 @@ packet:
 	addu	$t0, $t0, $at
 	addiu	$t0, $t0, 4
 
-	/* Full-width fills and lines cover the entire picture. In pause
-	 * and inventory, four 128 x 223 textured strips replay the world
-	 * behind the panels. Leave those at their captured width. */
+	/* Full-width fills and lines cover the entire picture. Pause,
+	 * inventory and flight results replay the captured world in four
+	 * 128 x 223 strips from texture pages 0x88..0x8b. Identify the
+	 * strips by their source, since the game can return to play mode
+	 * before it stops drawing the results. Keep the panels centred. */
 	addu	$at, $v1, $t0
 	lh	$t4, ($at)
 	lh	$at, ($v1)
@@ -102,18 +103,19 @@ packet:
 	subu	$t4, $t4, $at
 	slti	$at, $t4, 512
 	beqz	$at, next
-	 addiu	$at, $t7, -2
-	sltiu	$at, $at, 2
-	beqz	$at, anchor
 	 addiu	$t4, $t4, -128
 	or	$at, $t4, $v0
 	bnez	$at, anchor
 	 lhu	$t4, 10($t1)
 	lhu	$at, 26($t1)
+	lhu	$v0, 22($t1)	/* texture page in the second UV word */
 	addiu	$t4, $t4, -8
 	addiu	$at, $at, -231
 	or	$at, $at, $t4
-	beqz	$at, next
+	bnez	$at, anchor
+	 addiu	$v0, $v0, -0x88
+	sltiu	$v0, $v0, 4
+	bnez	$v0, next
 	 nop
 
 anchor:

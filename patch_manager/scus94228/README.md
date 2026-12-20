@@ -45,8 +45,10 @@ targets share the left edge. Inventory remains a single centred panel.
 
 Only the current frame's foreground packets are changed, before they
 are linked to the world and sent to the GPU. The four strips that
-replay the paused scene, full-width fills and the projected fan stay
-wide. Rounding X down keeps the one-pixel overlap of the mirrored
+replay the scene in pause, inventory and flight results stay wide,
+as do full-width fills and the projected fan. The patch recognizes
+the strips by their texture pages and size, even while leaving the
+flight results screen. Rounding X down keeps the one-pixel overlap of the mirrored
 save panels. At wide aspects the game's integer coordinates leave
 fewer horizontal samples for small text.
 
