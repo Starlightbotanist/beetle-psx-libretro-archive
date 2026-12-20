@@ -178,9 +178,18 @@ static int was_written(uint32_t address)
    return (written[w >> 3] >> (w & 7)) & 1;
 }
 
+/* Both patches depend on a shared call outside their private sites. */
+static int spyro_frame_user(const patch_manager_patch_t *p)
+{
+   const patch_manager_game_t *game = patch_manager_find("SCUS-94228");
+   return game && (p == &game->patches[0] || p == &game->patches[1]);
+}
+
 static void plant(uint8_t *ram, const patch_manager_patch_t *p)
 {
    unsigned i;
+   if (spyro_frame_user(p))
+      wr32(ram, 0x8001edd8u, 0x0c00cf14u);
    for (i = 0; i < p->num_writes; i++)
       wr32(ram, p->writes[i].address, p->writes[i].original);
 }
@@ -688,15 +697,19 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    plant(ram, wide);
    wr32(ram, 0x8001edd8u, 0x0c00cf14u);
    patch_manager_select(1, "16:9");
+   check(!patch_manager_widescreen_scale && !patch_manager_widescreen_border(),
+         "framing waits for the camera");
+   wr32(ram, 0x80033274u, 0x24040002u);
+   frame(ram);
+   check(!written_calls && !patch_manager_widescreen_scale
+         && !patch_manager_widescreen_aspect && !patch_manager_widescreen_border(),
+         "an unknown allocation leaves the camera and framing alone");
+   plant(ram, wide);
+   frame(ram);
    check(patch_manager_widescreen_scale == 49152u
          && patch_manager_widescreen_aspect == 16.0f / 9.0f
          && patch_manager_widescreen_border() == 8,
-         "the frontend fits the 224 active lines to 16:9");
-   wr32(ram, 0x80033274u, 0x24040002u);
-   frame(ram);
-   check(!written_calls, "an unknown allocation is left alone");
-   plant(ram, wide);
-   frame(ram);
+         "the installed camera fits the 224 active lines to 16:9");
    check(rd32(ram, 0x80033274u) == 0x24040000u
          && sites_are(ram, wide, 1) && sites_are(ram, geo, 0),
          "widescreen alone reserves full ending buffers");
@@ -720,7 +733,29 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
          "a preview state keeps its pending draw until the next frame");
    wr32(ram, 0x8001edd8u, 0x0c012345u);
    frame(ram);
-   check(!written_calls, "leave an unrelated call at the frame site alone");
+   check(rd32(ram, 0x8001edd8u) == 0x0c012345u && sites_are(ram, wide, 0)
+         && !patch_manager_widescreen_scale && !patch_manager_widescreen_border()
+         && rd32(ram, 0x800757b0u) == 0x801ab154u
+         && rd32(ram, 0x80075780u) == 0x801bfbb0u,
+         "losing the shared call suspends the camera without moving live packets");
+   patch_manager_select(0, "enabled");
+   frame(ram);
+   check(!written_calls && sites_are(ram, wide, 0) && sites_are(ram, geo, 0),
+         "neither patch can expand a draw without the frame hook");
+   wr32(ram, 0x8001edd8u, 0x0c00cf14u);
+   frame(ram);
+   check(sites_are(ram, wide, 1) && sites_are(ram, geo, 1)
+         && patch_manager_widescreen_scale == 49152u,
+         "both patches resume with the shared call");
+   wr32(ram, 0x80033274u, 0x24040002u);
+   frame(ram);
+   check(rd32(ram, 0x80033274u) == 0x24040002u
+         && rd32(ram, 0x80033c8cu) == 0x0c005b2cu
+         && !patch_manager_widescreen_scale && !patch_manager_widescreen_border()
+         && sites_are(ram, geo, 1),
+         "a replaced allocator releases only the camera and its framing");
+   patch_manager_select(0, NULL);
+   wr32(ram, 0x80033274u, 0x24040001u);
    wr32(ram, 0x8001edd8u, 0x0c00cf14u);
    frame(ram);
    check(rd32(ram, 0x8001edd8u) == 0x0c205100u,
@@ -940,6 +975,15 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
    plant(ram, p);
    wr32(ram, 0x8001edd8u, 0x0c00cf14u);
    wr32(ram, 0x800269ccu, 0x4a180001u);
+   wr32(ram, 0x80025b68u, 0x20210310u);
+   frame(ram);
+   check(!written_calls && rd32(ram, 0x80025b68u) == 0x20210310u,
+         "off leaves an unrelated terrain immediate alone");
+   patch_manager_select(0, "enabled");
+   frame(ram);
+   check(!written_calls && rd32(ram, 0x80025b68u) == 0x20210310u,
+         "geometry waits for the exact terrain instructions");
+   wr32(ram, 0x80025b68u, 0x20210100u);
    patch_manager_select(0, "internal");
    check(patch_manager_geometry() == PATCH_MANAGER_GEOMETRY_TRACKED,
          "the Internal preview selects the complete patch");
@@ -1717,7 +1761,8 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
                   for (i = 0; i < p->num_writes; i++)
                      if ((p->writes[i].address & (RAM_SIZE - 4)) == a)
                         break;
-                  check(i < p->num_writes,
+                  check(i < p->num_writes || (spyro_frame_user(p)
+                           && a == 0x1edd8u && rd32(ram, a) == 0x0c205100u),
                         "a patch in patch memory writes the game's memory"
                         " at its words alone");
                }
@@ -3031,6 +3076,8 @@ static int core_test(const char *core_path, const char *serial)
          }
          for (i = 0; i < p->num_writes; i++)
             wr32(ram, p->writes[i].address, p->writes[i].original);
+         if (spyro_frame_user(p))
+            wr32(ram, 0x8001edd8u, 0x0c00cf14u);
          /* the program started */
          set_ready(ram, &p->ready, 1);
          c.run();

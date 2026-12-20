@@ -5789,6 +5789,7 @@ static void check_gpu_overclock(void)
 static void patch_manager_sync(void)
 {
    uint32_t lo[CPU_FREE_RANGES], len[CPU_FREE_RANGES];
+   unsigned border;
    int changed;
 
    if (!patch_manager_game())
@@ -5797,7 +5798,18 @@ static void patch_manager_sync(void)
     * projected vertices' depths; the software renderer has none */
    patch_manager_set_perspective(rhi_intf_is_type() != RHI_SOFTWARE
          && (PGXP_GetModes() & PGXP_TEXTURE_CORRECTION));
+   border = patch_manager_widescreen_border();
    changed = patch_manager_frame(MainRAM->data8, CPU_CodeWritten);
+   if (border != patch_manager_widescreen_border())
+   {
+      /* A camera may become available during boot or disappear on
+       * restore without a frontend option change. */
+      GPU_ThreadSettle();
+      widescreen_resolve();
+      apply_visible_scanlines();
+      if (rhi_intf_is_type() != RHI_SOFTWARE)
+         rhi_intf_refresh_variables();
+   }
    /* the paths that know free code while a patch is in (from before its
     * time is chosen, which they keep) */
    if (patch_manager_any_in())
