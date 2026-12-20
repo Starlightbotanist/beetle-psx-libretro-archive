@@ -2480,7 +2480,7 @@ static const patch_manager_write_t scus94228_geometry_writes[] = {
 
 static const uint32_t scus94228_old_code[] = {
    0x80810000u, 0x80811000u, 0x80812000u, 0x80812100u, 0x80812200u,
-   0x80812400u, 0x80812800u
+   0x80812400u, 0x80812800u, 0x80813400u
 };
 
 static const patch_manager_write_t scus94228_gone[] = {

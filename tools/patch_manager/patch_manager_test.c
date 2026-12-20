@@ -700,7 +700,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    check(rd32(ram, 0x80033274u) == 0x24040000u
          && sites_are(ram, wide, 1) && sites_are(ram, geo, 0),
          "widescreen alone reserves full ending buffers");
-   check(rd32(ram, 0x8001edd8u) == 0x0c204d00u
+   check(rd32(ram, 0x8001edd8u) == 0x0c205100u
          && rd32(ram, geo->code_address) == geo->code[0]
          && !patch_manager_geometry() && !patch_manager_take_winding(ram),
          "widescreen alone uses larger buffers without changing PGXP");
@@ -714,7 +714,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    wr32(ram, 0x800757b0u, 0x801ab154u);
    wr32(ram, 0x80075780u, 0x801bfbb0u);
    frame(ram);
-   check(rd32(ram, 0x8001edd8u) == 0x0c204d00u
+   check(rd32(ram, 0x8001edd8u) == 0x0c205100u
          && rd32(ram, 0x800757b0u) == 0x801ab154u
          && rd32(ram, 0x80075780u) == 0x801bfbb0u,
          "a preview state keeps its pending draw until the next frame");
@@ -723,7 +723,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    check(!written_calls, "leave an unrelated call at the frame site alone");
    wr32(ram, 0x8001edd8u, 0x0c00cf14u);
    frame(ram);
-   check(rd32(ram, 0x8001edd8u) == 0x0c204d00u,
+   check(rd32(ram, 0x8001edd8u) == 0x0c205100u,
          "a restored original call regains the shared hook");
 
    /* A previous widescreen state has no sky visibility hooks. */
@@ -795,7 +795,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
          "the camera works with the geometry hook");
    patch_manager_select(0, NULL);
    frame(ram);
-   check(rd32(ram, 0x8001edd8u) == 0x0c204d00u
+   check(rd32(ram, 0x8001edd8u) == 0x0c205100u
          && !patch_manager_geometry() && sites_are(ram, geo, 0),
          "turning geometry off preserves the widescreen buffers");
    patch_manager_select(0, "enabled");
@@ -820,7 +820,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    frame(ram);
    check(sites_are(ram, wide, 1) && patch_manager_widescreen_scale == 49152u
          && patch_manager_widescreen_aspect == 16.0f / 9.0f
-         && rd32(ram, 0x8001edd8u) == 0x0c204d00u,
+         && rd32(ram, 0x8001edd8u) == 0x0c205100u,
          "wide again with full buffers");
    patch_manager_set_game(NULL);
    check(!patch_manager_widescreen_border(), "unload clears the border");
@@ -956,7 +956,7 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
    patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
    frame(ram);
    check(patch_manager_geometry() == PATCH_MANAGER_GEOMETRY_TRACKED &&
-         sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c204d00u,
+         sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c205100u,
          "restoring patch memory activates the selection");
    check(rd32(ram, 0x80025b68u) == 0x20210300u &&
          rd32(ram, 0x80026224u) == 0x2273ffa0u,
@@ -978,7 +978,7 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
    wr32(ram, 0x80026d34u, 0x08204915u);
    wr32(ram, 0x8004ff2cu, 0x02649820u);
    frame(ram);
-   check(sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c204d00u
+   check(sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c205100u
          && rd32(ram, 0x80812400u) == 0x3c088006u
          && (rd32(ram, 0x8004ff2cu) >> 26) == 2,
          "update the portal and old hooks without overwriting a saved frame");
@@ -989,7 +989,7 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
    wr32(ram, 0x8004fe4cu, 0x000319c0u);
    wr32(ram, 0x8004fe50u, 0x20630040u);
    frame(ram);
-   check(sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c204d00u
+   check(sites_are(ram, p, 1) && rd32(ram, 0x8001edd8u) == 0x0c205100u
          && rd32(ram, 0x80812800u) == 0x3c088007u,
          "restore the solid-only portal version without losing an active draw");
 

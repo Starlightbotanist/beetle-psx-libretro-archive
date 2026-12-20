@@ -7,7 +7,9 @@ SECTIONS
       restoring a state in the middle of a draw. */
    spyro_geometry_param = 0x808133fc;
    ASSERT(. <= spyro_geometry_param, "Spyro widescreen overlaps geometry")
-   .text 0x80813400 : { *(.text) }
-   ASSERT(. <= 0x80814000, "Spyro geometry overlaps FPS state")
+   /* The previous clipper remains at 0x80813400. Skip the FPS
+      control words at 0x80814000 and stop before its oldest code. */
+   .text 0x80814400 : { *(.text) }
+   ASSERT(. <= 0x80815000, "Spyro geometry overlaps old FPS code")
    /DISCARD/ : { *(*) }
 }

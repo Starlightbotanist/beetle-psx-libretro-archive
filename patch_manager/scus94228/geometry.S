@@ -240,8 +240,9 @@ portal_clip:
  * and adds half a step. A long edge moves several pixels. Divide in
  * the GTE's Q12 instead. At a crossing the signed distances have
  * opposite signs, so the numerator cannot exceed the denominator.
- * Normalize before shifting and round once, including on reversed
- * edges. IR0 feeds both the position and the colour interpolation. */
+ * Divide the shorter distance before rounding, then complement
+ * for the opposite direction. Both sides of a shared edge must
+ * agree even at a half step. IR0 feeds position and colour. */
 	.globl	spyro_intersect
 spyro_intersect:
 	bgez	$t0, positive
@@ -249,26 +250,39 @@ spyro_intersect:
 	subu	$t0, $zero, $t0
 	subu	$v1, $zero, $v1
 positive:
-	srl	$a0, $t0, 19
-	beqz	$a0, divide
+	subu	$a0, $t0, $v1
+	sltu	$a0, $a0, $v1
+	beqz	$a0, normalize
+	 nop
+	subu	$v1, $t0, $v1
+normalize:
+	/* Temporarily use MAC1 for the starting X, freeing at for
+	 * the normalization and rounding terms. */
+	sll	$at, $at, 12
+	addiu	$at, $at, 2048
+	mtc2	$at, $25
+1:
+	srl	$at, $t0, 20
+	beqz	$at, divide
 	 nop
 	srl	$t0, $t0, 1
-	b	positive
+	b	1b
 	 srl	$v1, $v1, 1
 divide:
 	sll	$v1, $v1, 12
-	srl	$a0, $t0, 1
-	addu	$v1, $v1, $a0
+	srl	$at, $t0, 1
+	addu	$v1, $v1, $at
 	divu	$zero, $v1, $t0
 	/* Accumulate in Q12 too. The original shifted GPL truncated both
 	 * coordinates towards the top left at every successive clip. */
-	sll	$at, $at, 12
 	sll	$v0, $v0, 12
-	addiu	$at, $at, 2048
 	addiu	$v0, $v0, 2048
-	mtc2	$at, $25
 	mtc2	$v0, $26
 	mflo	$v1
+	beqz	$a0, 2f
+	 addiu	$at, $zero, 4096
+	subu	$v1, $at, $v1
+2:
 	mtc2	$v1, $8
 	nop
 	nop

@@ -147,7 +147,9 @@ At close range the game also clips the detailed sky against the
 opening. Both that pass and the fallback for oversized or near-plane
 openings use the same intersection routine. Compute the interpolation
 weight at full GTE precision (12 fractional bits) and round both
-coordinates once per intersection. Use the same weight for colour.
+coordinates once per intersection. Divide from the nearer endpoint
+and complement that weight when traversing the edge backwards. This
+keeps halfway cases on the same pixel. Use the same weight for colour.
 
 At close range the sky and the inside of the arch can exchange
 draw order as their depths round to the same bucket. Move both sky
