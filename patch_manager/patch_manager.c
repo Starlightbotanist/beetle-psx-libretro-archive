@@ -2502,6 +2502,24 @@ static const patch_manager_write_t scus94228_old_camera[] = {
    {0x80033C90u, 0xA7BB0010u, 0xA7B10010u}
 };
 
+#include "scus94228/fps_code.h"
+
+/* Leave room for the game's own drawing to finish in two fields.
+ * The extra draws use stock time and need no GPU overclock. */
+static const patch_manager_value_t scus94228_fps_values[] = {
+   {"59.83",  "59.83fps",  2, 0,   0,      150, 0, 0, 0},
+   {"60",     "60fps",     2, 0,   60000,  150, 0, 0, 0},
+   {"119.65", "119.65fps", 4, 120, 0,      150, 0, 0, 0},
+   {"119.88", "119.88fps", 4, 0,   119880, 150, 0, 0, 0},
+   {"120",    "120fps",    4, 0,   120000, 150, 0, 0, 0}
+};
+
+static const patch_manager_write_t scus94228_fps_writes[] = {
+   {0x8001227Cu, JAL(SPYRO_FPS_CODE), JAL(0x8001ED5Cu)},
+   {0x8001F084u, JAL(SPYRO_SYNC), JAL(0x8005F764u)},
+   {0x8001F11Cu, JAL(SPYRO_FLIP), JAL(0x80060030u)}
+};
+
 static const patch_manager_patch_t scus94228_patches[] = {
    {
       BEETLE_OPT(patch_scus94228_geometry),
@@ -2534,6 +2552,17 @@ static const patch_manager_patch_t scus94228_patches[] = {
       COUNT(pm_widescreen_values), COUNT(scus94228_widescreen_writes),
       NULL, 0, 0, PATCH_MANAGER_WIDESCREEN | PATCH_MANAGER_EXACT_WORDS,
       NULL, 0, PM_WIDESCREEN_AUTO
+   },
+   {
+      BEETLE_OPT(patch_scus94228_fps),
+      "FPS Unlock",
+      "Draws intermediate gameplay frames while keeping the original "
+      "game speed and input timing. Uses at least 150% emulated CPU speed.",
+      scus94228_fps_values, scus94228_fps_writes,
+      spyro_fps_code, SPYRO_FPS_CODE, SPYRO_FPS_STATE, SPYRO_FPS_STATE,
+      NULL, 0, COUNT(spyro_fps_code), 10,
+      COUNT(scus94228_fps_values), COUNT(scus94228_fps_writes),
+      NULL, 0, 0, PATCH_MANAGER_STOCK_TIME | PATCH_MANAGER_EXACT_WORDS
    }
 };
 

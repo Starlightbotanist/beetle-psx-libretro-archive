@@ -1,4 +1,4 @@
-"""Rebuild the R3000 patch headers with GNU MIPS binutils."""
+"""Rebuild the R3000 patch headers with GNU MIPS tools."""
 
 import argparse
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("binutils", type=Path, help="directory containing MIPS binutils")
+parser.add_argument("binutils", type=Path, help="directory containing MIPS GCC and binutils")
 parser.add_argument("--prefix", default="mipsel-none-elf-")
 args = parser.parse_args()
 source = Path(__file__).resolve().parent
@@ -33,8 +33,20 @@ with tempfile.TemporaryDirectory() as temp:
     for section in (".text", ".widescreen"):
         run("objcopy", "-O", "binary", "-j", section, elf, binary)
         sections[section] = binary.read_bytes()
+    entry = obj.with_name("entry.o")
+    fps = obj.with_name("fps.o")
+    program = obj.with_name("fps.elf")
+    run("as", "-EL", "-mips1", "-msoft-float", "fps.S", "-o", entry)
+    run("gcc", "-EL", "-march=r3000", "-mabi=32", "-msoft-float", "-G0",
+        "-ffreestanding", "-fno-pic", "-mno-abicalls", "-Os", "-Wall",
+        "-Wextra", "-c", "fps.c", "-o", fps)
+    run("ld", "-EL", "-T", "fps.ld", "-e", "spyro_fps", entry, fps, "-o", program)
+    run("objcopy", "-O", "binary", "-j", ".fps", program, binary)
+    sections[".fps"] = binary.read_bytes()
     symbols = {}
-    for line in run("nm", elf).decode("ascii").splitlines():
+    for line in run("nm", elf, program).decode("ascii").splitlines():
+        if not line or line.endswith(":"):
+            continue
         address, _, name = line.split()
         # Some MIPS nm builds sign-extend 32-bit virtual addresses.
         value = int(address, 16)
@@ -52,7 +64,8 @@ def write_header(name, section, start, end, entries):
     if not 0 < size <= len(code) or size % 4:
         raise ValueError(f"Invalid Spyro {name} size")
     words = struct.unpack("<" + "I" * (size // 4), code[:size])
-    lines = [f"/* Made by build.py from {name}.S: do not edit. */",
+    inputs = "fps.S and fps.c" if name == "fps" else f"{name}.S"
+    lines = [f"/* Made by build.py from {inputs}: do not edit. */",
              f"#define SPYRO_{name.upper()}_CODE 0x{symbols[start]:08X}u"]
     for entry in entries:
         lines.append(f"#define {entry.upper()} 0x{symbols[entry]:08X}u")
@@ -70,3 +83,5 @@ write_header("geometry", ".text", "spyro_frame", "spyro_frame_end",
               *(f"spyro_pack_{i}" for i in range(8))))
 write_header("widescreen", ".widescreen", "spyro_camera", "spyro_ws_end",
              ("spyro_ws_param", "spyro_overlay"))
+write_header("fps", ".fps", "spyro_fps", "spyro_fps_end",
+             ("spyro_fps_state", "spyro_sync", "spyro_flip"))

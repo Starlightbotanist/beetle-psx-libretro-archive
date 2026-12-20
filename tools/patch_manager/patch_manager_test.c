@@ -817,13 +817,55 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
 
 /* Geometry Correction shares the frame hook with Widescreen. Only
  * Geometry Correction changes terrain and spends the winding budget. */
+static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
+{
+   const patch_manager_patch_t *fps = &game->patches[2];
+   unsigned presents, fields;
+
+   patch_manager_set_game(game);
+   patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
+   patch_manager_set_ram_size(0x200000u);
+   memset(ram, 0, RAM_SIZE);
+   plant(ram, fps);
+   frame(ram);
+   check(!fps->default_value && !strcmp(fps->label, "FPS Unlock")
+         && !patch_manager_has_fps_type(game) && sites_are(ram, fps, 0),
+         "Spyro FPS Unlock is optional and interpolated only");
+
+   patch_manager_select(2, "60");
+   wr32(ram, 0x8001f084u, 0);
+   frame(ram);
+   check(!written_calls && rd32(ram, 0x8001227cu) == 0x0c007b57u,
+         "a missing DrawSync prevents installing the redraw call");
+   plant(ram, fps);
+   frame(ram);
+   check(sites_are(ram, fps, 1) && rd32(ram, fps->param_address) == 2
+         && patch_manager_stock_time(59.826, &presents, &fields)
+         && presents == 1 && fields == 1 && patch_manager_cpu_percent() == 150
+         && !patch_manager_gpu_shift() && !patch_manager_geometry(),
+         "60 presents once per field without requiring Geometry Correction");
+
+   patch_manager_select(2, "120");
+   frame(ram);
+   check(rd32(ram, fps->param_address) == 4
+         && patch_manager_stock_time(59.826, &presents, &fields)
+         && presents == 2 && fields == 1,
+         "120 presents twice per field with the same gameplay clock");
+   patch_manager_select(2, NULL);
+   frame(ram);
+   check(sites_are(ram, fps, 0) && !patch_manager_cpu_percent()
+         && !patch_manager_stock_time(59.826, &presents, &fields),
+         "switching FPS Unlock off releases the three hooks and clock floor");
+   patch_manager_set_game(NULL);
+}
+
 static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
 {
    const patch_manager_patch_t *p = &game->patches[0];
    uint32_t start = 0x80820000u;
    uint32_t limit = start + 0x60000u;
 
-   check(game->num_patches == 2 && !strcmp(p->label, "Geometry Correction")
+   check(game->num_patches == 3 && !strcmp(p->label, "Geometry Correction")
          && !p->default_value && p->num_values == 1
          && !strcmp(p->values[0].value, "enabled")
          && !strcmp(p->values[0].label, "ON"),
@@ -1220,6 +1262,7 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
    {
       spyro_geometry_test(ram, game);
       spyro_widescreen_test(ram, game);
+      spyro_fps_test(ram, game);
       geometry_perspective_test(ram, game);
    }
    if (!strcmp(serial, "SLUS-00324") || !strcmp(serial, "SLES-00345")
@@ -2322,9 +2365,11 @@ static void scan_options(const struct retro_core_options_v2 *o)
          saw_option = 1;
          if (opt_game && !strcmp(opt_game->serial, "SCUS-94228"))
          {
-            const patch_manager_patch_t *p = !strcmp(d->key, opt_game->patches[0].key)
-               ? &opt_game->patches[0] : &opt_game->patches[1];
+            const patch_manager_patch_t *p = patch_named(opt_game, d->key);
             unsigned j;
+            check(p != NULL, "the Spyro option belongs to this game");
+            if (!p)
+               continue;
             check(d->values[0].value && !strcmp(d->values[0].value, "disabled")
                   && d->values[0].label && !strcmp(d->values[0].label, "OFF"),
                   "Spyro offers OFF first");

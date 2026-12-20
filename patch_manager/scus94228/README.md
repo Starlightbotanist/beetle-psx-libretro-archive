@@ -45,6 +45,30 @@ wide. Rounding X down keeps the one-pixel overlap of the mirrored
 save panels. At wide aspects the game's integer coordinates leave
 fewer horizontal samples for small text.
 
+## FPS Unlock
+
+**Patch Manager → FPS Unlock** is off by default. Select 59.83 or 60
+for one picture per field, or 119.65, 119.88 or 120 for two. The 59.83
+and 119.65 settings follow the console's own field rate. The other
+settings request fixed frontend rates. The patch sets a minimum emulated
+CPU speed of 150% so the game can finish its normal drawing in two
+fields. It works with 2 MiB of RAM and the native GPU clock.
+
+This is an interpolated unlock. Input, physics, collisions and timers
+run at the game's pace. Extra pictures cost host processing time and
+do not increase the input sampling rate. Menus and movies keep their
+original updates. A cut, a missed update or an unavailable picture
+slot can repeat a frame.
+
+The patch uses Patch Manager's stock time and picture slots. Before the
+ordinary draw it interpolates the camera, Spyro and matching objects,
+including compatible animation frames. It calls the game's own draw
+routines on the next buffer and exits before the normal synchronization
+wait. Each pass restores RAM, scratchpad, geometry registers and VRAM.
+The live drawing buffer stays available to DMA. The actual display flip
+schedules the saved pictures between the game's own frames. Waiting
+for the flip avoids stepping backwards when a tick takes a third field.
+
 ## What Geometry Correction changes
 
 The game draws two different meshes for nearby and distant terrain.
@@ -99,9 +123,9 @@ replacement words and addresses of earlier hooks. Keep previous hooks
 available when moving the code so a saved instruction stream can finish.
 The assembly and linker script own the buffer layout and entry points.
 
-Run `python build.py <binutils-directory>` with GNU MIPS binutils.
+Run `python build.py <tool-directory>` with GNU MIPS GCC and binutils.
 The tool prefix defaults to `mipsel-none-elf-` and can be set with
 `--prefix`. The core builds from the checked-in
-geometry_code.h and widescreen_code.h.
+geometry_code.h, widescreen_code.h and fps_code.h.
 The Patch Manager tests cover the switch, restored mappings, perspective
 flag and packet limits. The PGXP tests cover projection and winding.
