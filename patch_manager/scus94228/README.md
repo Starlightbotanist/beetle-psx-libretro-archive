@@ -118,7 +118,9 @@ face centers and skip splits that hide affine texture distortion. Close
 to a wall, even a partly visible triangle can exceed the GPU's size
 limits. Keep the game's split if any triangle edge spans at least 1024
 pixels horizontally or 512 vertically. The test uses the native screen
-coordinates and the same diagonal the GPU uses for quads.
+coordinates and the same diagonal the GPU uses for quads. Also keep
+the split if a corner reaches the GTE's screen limits (-1024 or 1023).
+Clamping a corner can fold an otherwise valid face back onto the screen.
 
 Keep the game's subdivisions for the first draw priority above zero.
 The pieces then sort at their own depths. One depth for the whole
@@ -146,6 +148,13 @@ At close range the sky and the inside of the arch can exchange
 draw order as their depths round to the same bucket. Move both sky
 passes back three buckets, just short of a terrain priority step.
 The game keeps its visibility checks and distant portal ordering.
+
+The detailed sky normally extends two pixels beyond the opening.
+When a side of the arch lies behind that margin, the extra width
+covers the stone instead. Keep the original horizontal coordinates
+of that edge. Compare its midpoint against the mean depth before
+rounding either to a bucket. This keeps the edge stable during
+movement without exposing the back of the opposite pillar.
 
 Near-plane clipping stays in place. Both paths pack signed coordinates
 the same way at the boundary between the close and main passes.

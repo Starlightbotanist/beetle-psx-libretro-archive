@@ -2450,6 +2450,8 @@ static const patch_manager_write_t scus94228_geometry_writes[] = {
    {0x8004FF2Cu, J(SPYRO_PORTAL), 0x02649820u},
    /* One depth bucket for the solid portal and the detailed sky. */
    {0x80051634u, J(SPYRO_PORTAL_DEPTH), 0x28620100u},
+   /* Horizontal expansion of the detailed portal sky. */
+   {0x80051934u, J(SPYRO_PORTAL_SIDE), 0x8CA30000u},
    /* Actors and secondary actors. */
    SPYRO_NCLIP(0x8002008cu, 0), SPYRO_NCLIP(0x800200e0u, 0),
    SPYRO_NCLIP(0x80020384u, 0),

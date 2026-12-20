@@ -165,7 +165,7 @@ camera:
 	.else
 	edge	$a1, $a3, \name\()_split
 	.endif
-	b	\name\()_whole
+	b	\name\()_limits
 	 nop
 	.endm
 
@@ -313,5 +313,114 @@ spyro_portal_depth:
 
 	order spyro_quad
 	order spyro_triangle
+
+	.macro	side_depth ptr
+	lw	$t1, 0(\ptr)
+	lw	\ptr, 8(\ptr)
+	subu	$t1, $t1, $t4
+	beqz	$t1, 1f
+	 xor	$t1, $t1, $at
+	bgez	$t1, 2f
+	 nop
+1:
+	move	\ptr, $zero
+2:
+	.endm
+
+/* The detailed sky normally grows by two pixels on each side to
+ * hide rounding gaps. On an oblique opening the far pillar can sort
+ * behind the sky. Keep the projected X on edges beyond the sky's
+ * three-bucket margin. Moving the whole sky back instead can show
+ * the rear of the opposite pillar.
+ *
+ * a1 is the current corner, a0 its byte offset and t4 the centre X
+ * from the delay slot. Compare unrounded depths so the decision
+ * doesn't alternate as the camera moves. No state between corners.
+ * The original Y expansion and clipping still apply. */
+	.globl	spyro_portal_side
+spyro_portal_side:
+	lw	$t0, 0($a2)
+	lw	$v1, 0($a1)
+	lw	$t0, 4($t0)
+	subu	$t1, $a1, $a0
+	addiu	$t2, $t0, -3
+	sltiu	$t2, $t2, 6
+	beqz	$t2, expand
+	 move	$t2, $t0
+	beq	$v1, $t4, expand
+	 move	$t3, $zero
+sum_depth:
+	lw	$v0, 8($t1)
+	addiu	$t1, $t1, 12
+	blez	$v0, expand
+	 addiu	$t2, $t2, -1
+	bnez	$t2, sum_depth
+	 addu	$t3, $t3, $v0
+
+	/* Select the deeper neighbour on this side of the centre.
+	 * Don't let the floor across the opening move either side. */
+	bnez	$s2, 1f
+	 addiu	$t2, $a1, -12
+	addiu	$t2, $t1, -12
+1:
+	addiu	$v0, $a1, 12
+	bne	$v0, $t1, 2f
+	 nop
+	subu	$v0, $a1, $a0
+2:
+	subu	$at, $v1, $t4
+	side_depth $t2
+	side_depth $v0
+	slt	$t1, $t2, $v0
+	beqz	$t1, 4f
+	 nop
+	move	$t2, $v0
+4:
+	beqz	$t2, expand
+	 lw	$t1, 8($a1)
+	sll	$t3, $t3, 1
+	addu	$t1, $t1, $t2
+	addiu	$t1, $t1, -768	/* two endpoints, three steps of 128 */
+	mult	$t0, $t1
+	mflo	$t1
+	slt	$t1, $t3, $t1
+	beqz	$t1, expand
+	 nop
+	j	0x8005195c
+	 nop
+expand:
+	j	0x80051940
+	 nop
+
+/* The GTE clamps screen coordinates to [-1024,1023]. A clamped
+ * corner can fold a quad over the grass even when every edge fits
+ * the GPU. Keep the game's subdivision at either limit. Only faces
+ * outside the [0,511] fast path need these checks. */
+	.macro	unclamped xy, split
+	addiu	$t3, \xy, 1023
+	andi	$t3, $t3, 0xffff
+	sltiu	$t3, $t3, 2046
+	beqz	$t3, \split
+	 sra	$t3, \xy, 16
+	addiu	$t3, $t3, 1023
+	sltiu	$t3, $t3, 2046
+	beqz	$t3, \split
+	 nop
+	.endm
+
+	.macro	limits name, quad
+\name\()_limits:
+	unclamped $a1, \name\()_split
+	unclamped $a2, \name\()_split
+	unclamped $a3, \name\()_split
+	.if \quad
+	unclamped $t0, \name\()_split
+	.endif
+	b	\name\()_whole
+	 nop
+	.endm
+
+	limits spyro_quad, 1
+	limits spyro_triangle, 0
 
 spyro_frame_end:
