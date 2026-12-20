@@ -10,7 +10,8 @@ SECTIONS
    join_table = 0x80016784;
    draw_table = 0x8005fd64;
    draw_sync = 0x8005f764;
-   .fps 0x80815000 : {
+   /* Leave the previous redraw routines intact for restored states. */
+   .fps 0x80816000 : {
       *(.entry) *(.text*) *(.rodata*)
       spyro_fps_end = .;
    }

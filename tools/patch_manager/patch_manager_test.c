@@ -820,6 +820,7 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
 static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
 {
    const patch_manager_patch_t *fps = &game->patches[2];
+   const patch_manager_loop_t *loops;
    unsigned presents, fields;
 
    patch_manager_set_game(game);
@@ -831,6 +832,15 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
    check(!fps->default_value && !strcmp(fps->label, "FPS Unlock")
          && !patch_manager_has_fps_type(game) && sites_are(ram, fps, 0),
          "Spyro FPS Unlock is optional and interpolated only");
+   check(game->num_patches == 4 && game->patches[3].default_value &&
+         !strcmp(game->patches[3].default_value, "enabled"),
+         "Spyro Code Optimizations defaults to enabled");
+   patch_manager_select(3, "enabled");
+   check(patch_manager_loops(&loops) == 1,
+         "Code Optimizations alone recognizes the VSync wait");
+   patch_manager_select(3, NULL);
+   check(!patch_manager_loops(&loops) && !loops,
+         "no Spyro polling loop when both options are off");
 
    patch_manager_select(2, "60");
    wr32(ram, 0x8001f084u, 0);
@@ -844,18 +854,37 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
          && presents == 1 && fields == 1 && patch_manager_cpu_percent() == 150
          && !patch_manager_gpu_shift() && !patch_manager_geometry(),
          "60 presents once per field without requiring Geometry Correction");
+   check(patch_manager_loops(&loops) == 1 && loops &&
+         loops[0].head == 0x8005dd34u && loops[0].num_words == 25,
+         "the interpreter recognizes the complete Spyro VSync wait");
 
+   /* A state from the first interpolated version can still be running
+    * in its old patch memory when the three calls are redirected. */
+   wr32(ram, 0x80815000u, 0x3c088007u);
+   wr32(ram, 0x8001227cu, 0x0c205400u);
+   wr32(ram, 0x8001f084u, 0x0c205419u);
+   wr32(ram, 0x8001f11cu, 0x0c205422u);
+   frame(ram);
+   check(sites_are(ram, fps, 1) && fps->code_address >= 0x80816000u &&
+         rd32(ram, 0x80815000u) == 0x3c088007u,
+         "old calls move without overwriting a saved redraw");
+   patch_manager_select(3, "enabled");
    patch_manager_select(2, "120");
    frame(ram);
    check(rd32(ram, fps->param_address) == 4
          && patch_manager_stock_time(59.826, &presents, &fields)
          && presents == 2 && fields == 1,
          "120 presents twice per field with the same gameplay clock");
+   check(patch_manager_loops(&loops) == 1,
+         "120 and Code Optimizations share a single VSync wait");
+   patch_manager_select(3, NULL);
    patch_manager_select(2, NULL);
    frame(ram);
    check(sites_are(ram, fps, 0) && !patch_manager_cpu_percent()
          && !patch_manager_stock_time(59.826, &presents, &fields),
          "switching FPS Unlock off releases the three hooks and clock floor");
+   check(!patch_manager_loops(&loops) && !loops,
+         "switching FPS Unlock off removes the VSync wait");
    patch_manager_set_game(NULL);
 }
 
@@ -865,7 +894,7 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
    uint32_t start = 0x80820000u;
    uint32_t limit = start + 0x60000u;
 
-   check(game->num_patches == 3 && !strcmp(p->label, "Geometry Correction")
+   check(game->num_patches == 4 && !strcmp(p->label, "Geometry Correction")
          && !p->default_value && p->num_values == 1
          && !strcmp(p->values[0].value, "enabled")
          && !strcmp(p->values[0].label, "ON"),

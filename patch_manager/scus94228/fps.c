@@ -90,28 +90,29 @@ static void rotate(u8 *to, const u8 *from, s32 f)
       to[i] = from[i] + blend(0, turn(from[i], to[i], 256), f);
 }
 
-/* Only interpolate animation segments with a common frame. Never
- * infer a frame index from the order of two clips (including loops). */
+/* Spyro advances in sixteenths (0x8003d21c), level objects in
+ * sixty-fourths (0x80052314). Only cross a segment boundary when the
+ * clips share a frame, including when an animation loops. */
 static void animate(u8 *clip, u8 *frame, u8 *weight,
-      const struct animation *old, s32 f)
+      const struct animation *old, s32 f, s32 steps)
 {
    s32 w;
-   if (old->weight > 15 || *weight > 15)
+   if (old->weight >= steps || *weight >= steps)
       return;
    if (old->clip[0] == clip[0] && old->frame[0] == frame[0] &&
          old->clip[1] == clip[1] && old->frame[1] == frame[1])
       *weight = blend(old->weight, *weight, f);
    else if (old->clip[1] == clip[0] && old->frame[1] == frame[0])
    {
-      w = blend(old->weight, *weight + 16, f);
-      if (w < 16)
+      w = blend(old->weight, *weight + steps, f);
+      if (w < steps)
       {
          clip[0] = old->clip[0];
          clip[1] = old->clip[1];
          frame[0] = old->frame[0];
          frame[1] = old->frame[1];
       }
-      *weight = w & 15;
+      *weight = w & (steps - 1);
    }
 }
 
@@ -150,6 +151,17 @@ static void objects(s32 f)
       u32 model = *(u16 *)(obj + 0x36);
       if (obj[0x48] == 0xff)
          break;
+      /* Most objects are stationary. Skip the writes and matching
+       * restores only if the animation is unchanged too. */
+      if (obj[0x48] < 128 && old->model == model &&
+          old->pos.v[0] == pos->v[0] && old->pos.v[1] == pos->v[1] &&
+          old->pos.v[2] == pos->v[2] &&
+          old->rotation[0] == obj[0x44] && old->rotation[1] == obj[0x45] &&
+          old->rotation[2] == obj[0x46] &&
+          old->anim.clip[0] == obj[0x3c] && old->anim.clip[1] == obj[0x3d] &&
+          old->anim.frame[0] == obj[0x3e] && old->anim.frame[1] == obj[0x3f] &&
+          old->anim.weight == obj[0x40])
+         continue;
       if (!f)
       {
          old->model = obj[0x48] < 128 ? model : ~0u;
@@ -163,7 +175,7 @@ static void objects(s32 f)
       {
          move(pos, &old->pos, f);
          rotate(obj + 0x44, old->rotation, f);
-         animate(obj + 0x3c, obj + 0x3e, obj + 0x40, &old->anim, f);
+         animate(obj + 0x3c, obj + 0x3e, obj + 0x40, &old->anim, f, 64);
       }
    }
    if (!f)
@@ -222,7 +234,7 @@ static void pose(s32 f)
          s32 a = previous.angle[i];
          ANGLE[i] = (a + blend(0, turn(a, ANGLE[i], 4096), f)) & 4095;
          rotate(rot, previous.rotation[i], f);
-         animate(clip, frame, weight, &previous.anim[i], f);
+         animate(clip, frame, weight, &previous.anim[i], f, 16);
       }
    }
    objects(f);

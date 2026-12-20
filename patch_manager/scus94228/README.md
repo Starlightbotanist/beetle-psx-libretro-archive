@@ -69,6 +69,19 @@ The live drawing buffer stays available to DMA. The actual display flip
 schedules the saved pictures between the game's own frames. Waiting
 for the flip avoids stepping backwards when a tick takes a third field.
 
+Spyro blends two animation frames in sixteenths. Level objects use
+sixty-fourths. Each keeps its own scale, including across a shared
+keyframe at the end of a loop. Objects with unchanged position, rotation
+and animation need no writes during the extra draw.
+
+## Code Optimizations
+
+This option is on by default. FPS Unlock also enables the same
+optimization. The interpreter recognizes the 25 instructions of the
+game's VSync wait at 0x8005dd34. When successive turns match, it
+advances the countdown up to the next event using Patch Manager's
+polling loop support. The dynamic recompiler runs the original loop.
+
 ## What Geometry Correction changes
 
 The game draws two different meshes for nearby and distant terrain.

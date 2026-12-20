@@ -2504,6 +2504,8 @@ static const patch_manager_write_t scus94228_old_camera[] = {
 
 #include "scus94228/fps_code.h"
 
+static const uint32_t scus94228_old_fps[] = {0x80815000u};
+
 /* Leave room for the game's own drawing to finish in two fields.
  * The extra draws use stock time and need no GPU overclock. */
 static const patch_manager_value_t scus94228_fps_values[] = {
@@ -2518,6 +2520,25 @@ static const patch_manager_write_t scus94228_fps_writes[] = {
    {0x8001227Cu, JAL(SPYRO_FPS_CODE), JAL(0x8001ED5Cu)},
    {0x8001F084u, JAL(SPYRO_SYNC), JAL(0x8005F764u)},
    {0x8001F11Cu, JAL(SPYRO_FLIP), JAL(0x80060030u)}
+};
+
+/* libetc VSync waits on the interrupt count at 0x800749e0. The
+ * interpreter passes identical turns of the timeout countdown. */
+static const uint32_t scus94228_loop_vsync[] = {
+   0x8FA20010u, 0x00000000u, 0x2442FFFFu, 0xAFA20010u, 0x8FA20010u,
+   0x00000000u, 0x1443000Cu, 0x00000000u, 0x3C048001u, 0x248415FCu,
+   0x0C018E27u, 0x00000000u, 0x0C01776Au, 0x00002021u, 0x24040003u,
+   0x0C01776Eu, 0x00002821u, 0x08017766u, 0x00000000u, 0x3C028007u,
+   0x8C4249E0u, 0x00000000u, 0x0044102Au, 0x1440FFE8u, 0x00000000u
+};
+static const patch_manager_loop_t scus94228_loops[] = {
+   {0x8005DD34u, scus94228_loop_vsync, COUNT(scus94228_loop_vsync)}
+};
+static const patch_manager_shared_t scus94228_waits = {
+   scus94228_loops, COUNT(scus94228_loops)
+};
+static const patch_manager_shared_t *const scus94228_shared[] = {
+   &scus94228_waits
 };
 
 static const patch_manager_patch_t scus94228_patches[] = {
@@ -2560,9 +2581,20 @@ static const patch_manager_patch_t scus94228_patches[] = {
       "game speed and input timing. Uses at least 150% emulated CPU speed.",
       scus94228_fps_values, scus94228_fps_writes,
       spyro_fps_code, SPYRO_FPS_CODE, SPYRO_FPS_STATE, SPYRO_FPS_STATE,
-      NULL, 0, COUNT(spyro_fps_code), 10,
+      scus94228_old_fps, COUNT(scus94228_old_fps), COUNT(spyro_fps_code), 10,
       COUNT(scus94228_fps_values), COUNT(scus94228_fps_writes),
-      NULL, 0, 0, PATCH_MANAGER_STOCK_TIME | PATCH_MANAGER_EXACT_WORDS
+      NULL, 0, 0, PATCH_MANAGER_STOCK_TIME | PATCH_MANAGER_EXACT_WORDS,
+      NULL, 0, NULL, scus94228_shared, COUNT(scus94228_shared)
+   },
+   {
+      BEETLE_OPT(patch_scus94228_opt),
+      "Code Optimizations",
+      CO_INFO_WAITS("FPS Unlock also enables this optimization."),
+      pm_on_values, NULL, NULL,
+      0, 0, 0, NULL, 0, 0, 0,
+      COUNT(pm_on_values), 0,
+      NULL, 0, 0, 0, NULL, 0,
+      "enabled", scus94228_shared, COUNT(scus94228_shared)
    }
 };
 
