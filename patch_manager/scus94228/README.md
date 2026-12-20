@@ -113,10 +113,15 @@ floor tile cannot cover a dragon's ankle.
 
 The solid sky behind a portal fills a convex opening. Clipping two
 screen triangles against each rounded edge moves the silhouette as
-the camera approaches. For a fully visible opening, draw a fan from
-the original projected corners using the same colour, depth bucket
-and triangle emitter. The game still clips openings that cross the
-screen or camera plane and draws the detailed sky as before.
+the camera approaches. Draw a fan from the projected corners using
+the original colour, depth bucket and triangle emitter. Let the GPU
+clip at the screen border while the fan fits its size limits.
+
+At close range the game also clips the detailed sky against the
+opening. Both that pass and the fallback for oversized or near-plane
+openings use the same intersection routine. Compute the interpolation
+weight at full GTE precision (12 fractional bits) and round both
+coordinates once per intersection. Use the same weight for colour.
 
 Near-plane clipping stays in place. Both paths pack signed coordinates
 the same way at the boundary between the close and main passes.

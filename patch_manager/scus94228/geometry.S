@@ -174,15 +174,17 @@ camera:
 
 /* The solid portal sky is a screen rectangle clipped against each
  * edge of the opening. Its intersections round twice, enough to move
- * the sides of a distant arch by several pixels. For an opening wholly
- * on screen, use its projected corners directly. The game keeps X, Y
+ * the sides of a distant arch by several pixels. Use the projected
+ * corners directly while they fit the GPU. The game keeps X, Y
  * and depth at 0x80078dd8. Repacking the two halves preserves PGXP.
  *
  * The original prologue sets up the colour, packet cursor and ordering
- * bucket. s5 still points to the current portal. Keep the clipper for
- * any edge crossing the screen or the camera, before emitting anything. */
+ * bucket. s5 still points to the current portal. Let the GPU clip the
+ * edges at the screen border. A centred 1024 x 512 guard keeps every
+ * triangle within the GPU size limits. Check the entire opening before
+ * emitting anything, including when it crosses the camera. */
 	.macro	corner out, offset
-	lw	$v0, \offset($t8)
+	lhu	$v0, \offset($t8)
 	lw	$v1, \offset+4($t8)
 	nop
 	sll	$v1, $v1, 16
@@ -205,8 +207,10 @@ portal_check:
 	lw	$v0, 0($t9)
 	lw	$v1, 4($t9)
 	lw	$a3, 8($t9)
-	sltiu	$v0, $v0, 512
-	sltiu	$v1, $v1, 240
+	addiu	$v0, $v0, 256
+	addiu	$v1, $v1, 136
+	sltiu	$v0, $v0, 1024
+	sltiu	$v1, $v1, 512
 	blez	$a3, portal_clip
 	 and	$v0, $v0, $v1
 	beqz	$v0, portal_clip
@@ -230,5 +234,49 @@ portal_triangle:
 portal_clip:
 	j	0x8004ff34
 	 nop
+
+/* Intersections for the detailed portal sky and the clipped fill.
+ * The original converts the distance ratio to seven fractional bits
+ * and adds half a step. A long edge moves several pixels. Divide in
+ * the GTE's Q12 instead. At a crossing the signed distances have
+ * opposite signs, so the numerator cannot exceed the denominator.
+ * Normalize before shifting and round once, including on reversed
+ * edges. IR0 feeds both the position and the colour interpolation. */
+	.globl	spyro_intersect
+spyro_intersect:
+	bgez	$t0, positive
+	 subu	$v1, $zero, $v1
+	subu	$t0, $zero, $t0
+	subu	$v1, $zero, $v1
+positive:
+	srl	$a0, $t0, 19
+	beqz	$a0, divide
+	 nop
+	srl	$t0, $t0, 1
+	b	positive
+	 srl	$v1, $v1, 1
+divide:
+	sll	$v1, $v1, 12
+	srl	$a0, $t0, 1
+	addu	$v1, $v1, $a0
+	divu	$zero, $v1, $t0
+	/* Accumulate in Q12 too. The original shifted GPL truncated both
+	 * coordinates towards the top left at every successive clip. */
+	sll	$at, $at, 12
+	sll	$v0, $v0, 12
+	addiu	$at, $at, 2048
+	addiu	$v0, $v0, 2048
+	mtc2	$at, $25
+	mtc2	$v0, $26
+	mflo	$v1
+	mtc2	$v1, $8
+	nop
+	nop
+	.word	0x4ba0003e	/* GPL, no shift */
+	mfc2	$t0, $25
+	mfc2	$v1, $26
+	sra	$t0, $t0, 12
+	j	0x8004fe80	/* DPCS, then pack XY */
+	 sra	$v1, $v1, 12
 
 spyro_frame_end:
