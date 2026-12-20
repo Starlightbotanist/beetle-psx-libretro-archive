@@ -217,4 +217,28 @@ first:
 join:
 	j	0x8001678c
 	 nop
+/* The sky passes test a sector's forward component against a
+ * signed cutoff before projecting it. Widen the cone with the same
+ * scale as the camera. A nonpositive cutoff already accepts the
+ * whole front hemisphere. Never narrow it. The following comparison
+ * consumes MAC3 and at, and the branch delay slot replaces a0. */
+	.macro	sky name, resume
+	.globl	\name
+\name:
+	mfc2	$v0, $27
+	blez	$at, 1f
+	 lui	$a0, %hi(spyro_ws_param)
+	lw	$a0, %lo(spyro_ws_param)($a0)
+	nop
+	mult	$at, $a0
+	mflo	$at
+	sra	$at, $at, 16
+1:
+	j	\resume
+	 nop
+	.endm
+
+	sky spyro_sky,        0x8004ecc0
+	sky spyro_sky_fade,   0x8004f0dc
+	sky spyro_sky_portal, 0x8004f584
 spyro_ws_end:

@@ -2499,7 +2499,11 @@ static const patch_manager_write_t scus94228_widescreen_writes[] = {
     * Pass 0 to reserve the full 0x1c000 the wider draw can use. */
    {0x80033274u, 0x24040000u, 0x24040001u},
    {0x80033C8Cu, JAL(SPYRO_WIDESCREEN_CODE), JAL(0x80016CB0u)},
-   {0x80016784u, J(SPYRO_OVERLAY), 0x3C028007u}
+   {0x80016784u, J(SPYRO_OVERLAY), 0x3C028007u},
+   /* The sky has its own visibility test before projection. */
+   {0x8004ECB8u, J(SPYRO_SKY),        0x4802D800u},
+   {0x8004F0D4u, J(SPYRO_SKY_FADE),   0x4802D800u},
+   {0x8004F57Cu, J(SPYRO_SKY_PORTAL), 0x4802D800u}
 };
 
 /* The 16:9 preview passed the scale in k1 through two delay slots. */

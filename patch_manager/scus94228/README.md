@@ -23,6 +23,11 @@ GTE projection at its usual scale. The core presents the active
 512 × 224 picture (lines 8 through 231) at the selected aspect and
 sets aside the usual crop while the patch is active. No cheat is needed.
 
+The sky has a separate visibility test before projection. Scale
+positive cutoffs with the camera so sky sectors at the sides survive
+the wider view, including during fades and the flight home. Keep
+the original test for sectors that already span the horizon.
+
 The [database correction](https://github.com/libretro/libretro-database/pull/1802)
 also changes the 120% ending's allocation. The wider camera can overflow
 the original pair of 76 KiB drawing buffers and stall the scene. The

@@ -83,6 +83,7 @@ write_header("geometry", ".text", "spyro_frame", "spyro_frame_end",
               *(f"spyro_pack_{i}" for i in range(8)), "spyro_portal",
               "spyro_intersect", "spyro_portal_depth"))
 write_header("widescreen", ".widescreen", "spyro_camera", "spyro_ws_end",
-             ("spyro_ws_param", "spyro_overlay"))
+             ("spyro_ws_param", "spyro_overlay", "spyro_sky",
+              "spyro_sky_fade", "spyro_sky_portal"))
 write_header("fps", ".fps", "spyro_fps", "spyro_fps_end",
              ("spyro_fps_state", "spyro_sync", "spyro_flip"))

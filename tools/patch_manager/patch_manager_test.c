@@ -726,6 +726,17 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    check(rd32(ram, 0x8001edd8u) == 0x0c204d00u,
          "a restored original call regains the shared hook");
 
+   /* A previous widescreen state has no sky visibility hooks. */
+   wr32(ram, 0x8004ecb8u, 0x4802d800u);
+   wr32(ram, 0x8004f0d4u, 0x4802d800u);
+   wr32(ram, 0x8004f57cu, 0x4802d800u);
+   frame(ram);
+   check(sites_are(ram, wide, 1) && sites_are(ram, geo, 0)
+         && (rd32(ram, 0x8004ecb8u) >> 26) == 2
+         && (rd32(ram, 0x8004f0d4u) >> 26) == 2
+         && (rd32(ram, 0x8004f57cu) >> 26) == 2,
+         "the wider sky follows the camera without geometry correction");
+
    /* A restored camera-only version has no overlay entry or code. */
    wr32(ram, 0x80016784u, 0x3c028007u);
    wr32(ram, wide->code_address + 24u, 0);
