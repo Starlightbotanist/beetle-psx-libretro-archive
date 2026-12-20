@@ -664,9 +664,23 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    const patch_manager_patch_t *geo = &game->patches[0];
    const patch_manager_patch_t *wide = &game->patches[1];
 
-   check(!strcmp(wide->label, "Widescreen") && !wide->default_value
-         && wide->num_values == 1 && !strcmp(wide->values[0].value, "16:9"),
-         "Spyro has a separate 16:9 option, off by default");
+   static const struct
+   {
+      const char *value;
+      uint32_t scale;
+      float aspect;
+   } cases[] = {
+      {"16:10", 54613u, 16.0f / 10.0f},
+      {"16:9",  49152u, 16.0f / 9.0f},
+      {"21:9",  36864u, 64.0f / 27.0f},
+      {"32:9",  24576u, 32.0f / 9.0f}
+   };
+   unsigned i;
+
+   check(wide->default_value && !strcmp(wide->default_value, "auto")
+         && !strcmp(wide->label, "Widescreen (Restart)")
+         && wide->num_values == 5,
+         "Spyro follows the widescreen hint by default");
    patch_manager_set_game(game);
    patch_manager_set_memory(unit_pmem, PATCH_MANAGER_MEM_SIZE);
    memset(ram, 0, RAM_SIZE);
@@ -682,15 +696,48 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    check(!written_calls, "an unknown allocation is left alone");
    plant(ram, wide);
    frame(ram);
-   check(rd32(ram, 0x8001eddcu) == 0x241b0c00u
-         && rd32(ram, 0x80033c90u) == 0xa7bb0010u
-         && rd32(ram, 0x80033274u) == 0x24040000u
-         && !patch_manager_widescreen_project() && sites_are(ram, geo, 0),
-         "the game scales the camera once and reserves full ending buffers");
+   check(rd32(ram, 0x80033274u) == 0x24040000u
+         && sites_are(ram, wide, 1) && sites_are(ram, geo, 0),
+         "widescreen alone reserves full ending buffers");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      patch_manager_set_widescreen_hint(cases[i].scale);
+      patch_manager_select(1, "auto");
+      frame(ram);
+      check(rd32(ram, wide->param_address) == cases[i].scale
+            && patch_manager_widescreen_aspect == cases[i].aspect
+            && !patch_manager_widescreen_word,
+            "Auto scales the camera and leaves the GTE alone");
+      patch_manager_set_widescreen_hint(0);
+      patch_manager_select(1, "auto");
+      frame(ram);
+      check(!patch_manager_widescreen_scale && sites_are(ram, wide, 0)
+            && !patch_manager_widescreen_border(),
+            "Auto restores the original picture without a hint");
+      patch_manager_select(1, cases[i].value);
+      frame(ram);
+      check(rd32(ram, wide->param_address) == cases[i].scale
+            && patch_manager_widescreen_aspect == cases[i].aspect
+            && patch_manager_widescreen_border() == 8,
+            "an explicit camera scale works without a hint");
+   }
+   patch_manager_set_widescreen_hint(49152u);
+   patch_manager_select(1, "disabled");
+   frame(ram);
+   check(!patch_manager_widescreen_scale && sites_are(ram, wide, 0),
+         "OFF wins over the hint");
+   wr32(ram, 0x8001eddcu, 0x241b0c00u);
+   wr32(ram, 0x80033c90u, 0xa7bb0010u);
+   wr32(ram, 0x80033274u, 0x24040000u);
+   patch_manager_select(1, "21:9");
+   frame(ram);
+   check(!rd32(ram, 0x8001eddcu) && rd32(ram, 0x80033c90u) == 0xa7b10010u
+         && sites_are(ram, wide, 1) && rd32(ram, wide->param_address) == 36864u,
+         "a 16:9 preview state uses the selected camera");
    patch_manager_select(0, "enabled");
    frame(ram);
    check(sites_are(ram, wide, 1) && sites_are(ram, geo, 1),
-         "the camera delay slot works with the geometry hook");
+         "the camera works with the geometry hook");
    patch_manager_select(1, NULL);
    frame(ram);
    check(!patch_manager_widescreen_border() && !patch_manager_widescreen_scale
@@ -1374,7 +1421,7 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
                "a write is a word of the console's memory");
          check(p->writes[i].value != p->writes[i].original,
                "a write changes its word");
-         check(a < p->state_address
+         check(a < (p->state_address ? p->state_address : p->param_address)
                || a >= p->code_address + 4 * p->code_words,
                "a write is outside the patch's own code");
          check(a < p->code2_address
@@ -1391,7 +1438,8 @@ static int unit_game(const patch_manager_game_t *game, const char *serial)
          check(in_memory(p->code_address, 4 * p->code_words),
                "the code is in the console's memory or patch memory");
          check(!in_pmem(p->code_address, 4)
-               || in_pmem(p->state_address, 4 * p->state_words),
+               || (in_pmem(p->param_address, 4) && (!p->state_address
+                  ? !p->state_words : in_pmem(p->state_address, 4 * p->state_words))),
                "code in patch memory keeps its state there too");
          check(p->param_address >= p->state_address
                && p->param_address < p->code_address,
@@ -2221,11 +2269,16 @@ static void scan_options(const struct retro_core_options_v2 *o)
          {
             const patch_manager_patch_t *p = !strcmp(d->key, opt_game->patches[0].key)
                ? &opt_game->patches[0] : &opt_game->patches[1];
+            unsigned j;
             check(d->values[0].value && !strcmp(d->values[0].value, "disabled")
-                  && d->values[0].label && !strcmp(d->values[0].label, "OFF")
-                  && d->values[1].value && !strcmp(d->values[1].value, p->values[0].value)
-                  && d->values[1].label && !strcmp(d->values[1].label, p->values[0].label)
-                  && !d->values[2].value, "each Spyro option offers OFF and one setting");
+                  && d->values[0].label && !strcmp(d->values[0].label, "OFF"),
+                  "Spyro offers OFF first");
+            for (j = 0; j < p->num_values; j++)
+               check(d->values[j + 1].value && d->values[j + 1].label
+                     && !strcmp(d->values[j + 1].value, p->values[j].value)
+                     && !strcmp(d->values[j + 1].label, p->values[j].label),
+                     "the frontend offers each Spyro setting");
+            check(!d->values[j + 1].value, "no extra Spyro settings");
          }
       }
 }
@@ -2812,8 +2865,9 @@ static int core_test(const char *core_path, const char *serial)
          check(about(fps_now, want_fps),
                "the frame rate is the setting's once the patch is in");
          if (spyro_wide)
-            check(aspect_now == 16.0f / 9.0f && video_height == 224,
-                  "Spyro presents the active picture at 16:9");
+            check(about(aspect_now, 4.0 * 65536.0 / (3.0 * unit_param(p, val)))
+                  && video_height == 224,
+                  "Spyro presents the active picture at the selected aspect");
          check(about(sound_rate(&c, 120), 44100.0),
                "a frame's sound is a frame's at that rate");
 

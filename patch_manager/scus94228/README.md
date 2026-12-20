@@ -6,12 +6,22 @@ walls and floors as the camera moves. The patch supplies its own PGXP
 settings. It needs neither 8 MiB RAM nor an overclock. Turning it off
 returns control to the usual PGXP options and compatibility settings.
 
-**Patch Manager → Widescreen → 16:9** works independently of Geometry
-Correction. Use Core Provided aspect ratio in the frontend. The game
-scales the camera's horizontal axis by 3/4. The core keeps the active
-512 × 224 picture (lines 8 through 231) and presents it at 16:9. It
-sets aside the usual crop and widescreen hack while this option is on.
-Turn it off to restore your settings. No external cheat is needed.
+Spyro needs CPU tracking to distinguish packed vertices that share
+screen coordinates. It has no separate Internal implementation. The
+PGXP options remain available with Geometry Correction off.
+
+**Patch Manager → Widescreen (Restart)** works independently of Geometry
+Correction. Select Core Provided aspect ratio in the frontend. Auto
+follows Widescreen (Hint) when Widescreen Mode Type is Auto. With the
+hint off, Auto leaves the original picture alone. Choose 16:10, 16:9,
+21:9 (64:27) or 32:9 to override the hint for this game.
+
+The camera uses the selected horizontal scale in the first entry of
+its rotation matrix. The hook converts Patch Manager's Q16 scale to
+the game's Q12 and continues into the original cosine call. It leaves
+GTE projection at its usual scale. The core presents the active
+512 × 224 picture (lines 8 through 231) at the selected aspect and
+sets aside the usual crop while the patch is active. No cheat is needed.
 
 The [database correction](https://github.com/libretro/libretro-database/pull/1802)
 also changes the 120% ending's allocation. The wider camera can overflow

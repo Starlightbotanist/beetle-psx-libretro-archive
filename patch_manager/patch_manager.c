@@ -2479,18 +2479,30 @@ static const patch_manager_value_t scus94228_geometry_values[] = {
    {"enabled", "ON", 0, 0, 0, 0, 0, 0, 0, PATCH_MANAGER_GEOMETRY_TRACKED}
 };
 
-/* The game scales the camera itself. There is no GTE scale word:
- * applying the same factor to its projected vertices would widen twice. */
-static const patch_manager_value_t scus94228_widescreen_values[] = {
-   {"16:9", "16:9", 49152u, 0, 0, 0, 0}
+/* The camera matrix starts with X = 1 in the delay slot of the call
+ * to the game's cosine routine. Set X in Q12 and tail-call that same
+ * routine. Its result replaces v0. No GTE scale word: the game already
+ * projects the wider scene, including the vertices it clips itself. */
+#define SPYRO_WS_CODE  0x80813000u
+#define SPYRO_WS_PARAM 0x80812FFCu
+static const uint32_t scus94228_widescreen_code[] = {
+   0x3C028081u, /* lui v0, 0x8081 */
+   0x8C422FFCu, /* lw v0, 0x2ffc(v0) */
+   0x00000000u, /* load delay */
+   0x00021102u, /* srl v0, v0, 4 */
+   J(0x80016CB0u),
+   0xA7A20010u  /* sh v0, 0x10(sp) */
 };
 
 static const patch_manager_write_t scus94228_widescreen_writes[] = {
    /* Gnasty's Loot normally reserves 0x13000 bytes per packet buffer.
     * Pass 0 to reserve the full 0x1c000 the wider draw can use. */
    {0x80033274u, 0x24040000u, 0x24040001u},
-   /* Load 3/4 in the delay slot of the camera call. Geometry Correction
-    * replaces the call but passes k1 through to the same camera. */
+   {0x80033C8Cu, JAL(SPYRO_WS_CODE), JAL(0x80016CB0u)}
+};
+
+/* The 16:9 preview passed the scale in k1 through two delay slots. */
+static const patch_manager_write_t scus94228_old_camera[] = {
    {0x8001EDDCu, 0x241B0C00u, 0x00000000u},
    {0x80033C90u, 0xA7BB0010u, 0xA7B10010u}
 };
@@ -2516,13 +2528,16 @@ static const patch_manager_patch_t scus94228_patches[] = {
    },
    {
       BEETLE_OPT(patch_scus94228_widescreen),
-      "Widescreen",
-      "Widens the camera to 16:9 and removes the black borders above and "
-      "below the picture. Select Core Provided aspect ratio in the frontend.",
-      scus94228_widescreen_values, scus94228_widescreen_writes,
-      NULL, 0, 0, 0, NULL, 0, 0, 0,
-      COUNT(scus94228_widescreen_values), COUNT(scus94228_widescreen_writes),
-      NULL, 0, 0, PATCH_MANAGER_WIDESCREEN | PATCH_MANAGER_EXACT_WORDS
+      "Widescreen (Restart)",
+      "Widens the camera and removes the black borders above and below "
+      "the picture. Auto follows Widescreen (Hint). Use Core Provided "
+      "aspect ratio in the frontend.",
+      pm_widescreen_values, scus94228_widescreen_writes,
+      scus94228_widescreen_code, SPYRO_WS_CODE, 0, SPYRO_WS_PARAM,
+      NULL, 0, COUNT(scus94228_widescreen_code), 0,
+      COUNT(pm_widescreen_values), COUNT(scus94228_widescreen_writes),
+      NULL, 0, 0, PATCH_MANAGER_WIDESCREEN | PATCH_MANAGER_EXACT_WORDS,
+      NULL, 0, PM_WIDESCREEN_AUTO
    }
 };
 
@@ -3704,13 +3719,21 @@ int patch_manager_frame(uint8_t *ram,
       const patch_manager_patch_t *p = &pm_game->patches[i];
       const patch_manager_value_t *v = pm_value(i);
 
-      /* A state saved inside the 120% ending can already have the
-       * smaller buffers. Changing the call cannot resize them. Keep
-       * both camera and display at 4:3 until the game replaces them.
-       * A unit scale also keeps the global GTE hack out of this draw. */
-      if (v && p->writes == scus94228_widescreen_writes)
+      if (p->writes == scus94228_widescreen_writes)
       {
-         if (pm_read(ram, 0x800757D8u) == 14u
+         /* Restore the two preview words together and only on an exact
+          * match. The allocation is still one of this patch's writes. */
+         if (pm_read(ram, 0x80033C8Cu) == JAL(0x80016CB0u)
+               && pm_read(ram, 0x80033274u) == 0x24040000u
+               && pm_words_are(ram, p, scus94228_old_camera,
+                  COUNT(scus94228_old_camera), PM_CURRENT))
+            pm_write_words(ram, scus94228_old_camera,
+                  COUNT(scus94228_old_camera), 0, code_written);
+
+         /* A loaded 120% ending may still use the smaller buffers.
+          * Changing the allocation cannot resize them. Keep the native
+          * camera and aspect until the game replaces the buffers. */
+         if (v && pm_read(ram, 0x800757D8u) == 14u
                && pm_read(ram, 0x8007566Cu) == 3u
                && pm_read(ram, 0x80076FD4u) - pm_read(ram, 0x80076F50u) == 0x13000u)
          {
@@ -3718,7 +3741,7 @@ int patch_manager_frame(uint8_t *ram,
             patch_manager_widescreen_aspect = 4.0f / 3.0f;
             v = NULL;
          }
-         else if (patch_manager_widescreen_scale != v->param)
+         else if (v && patch_manager_widescreen_scale != v->param)
             pm_update_widescreen();
       }
 
