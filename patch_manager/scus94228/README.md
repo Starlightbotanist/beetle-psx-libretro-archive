@@ -82,8 +82,13 @@ the native magnitude, using one for a triangle that rounded to zero.
 Both recovered faces and a wider camera need room for GPU commands.
 Either option enables the same frame hook to select one of two 384 KiB
 buffers in patch memory. Widescreen alone leaves PGXP and winding
-unchanged. Packets grow upwards and sprites downwards. An overflow, less than 16 KiB between the cursors, or an
-exhausted budget of 4,096 corrections stops recovery for that frame.
+unchanged. An older state can be partway through a draw in the original
+buffer. That draw finishes there, even if it runs out of room. The next
+frame uses the larger buffer.
+
+Packets grow upwards and sprites downwards. An overflow, less than
+16 KiB between the cursors, or an exhausted budget of 4,096 corrections
+stops recovery for that frame.
 The budget is part of emulated memory. Changing the option leaves the
 current frame and any outstanding DMA using their existing buffers.
 
@@ -96,6 +101,7 @@ The assembly and linker script own the buffer layout and entry points.
 
 Run `python build.py <binutils-directory>` with GNU MIPS binutils.
 The tool prefix defaults to `mipsel-none-elf-` and can be set with
-`--prefix`. The core builds from the checked-in geometry_code.h and widescreen_code.h.
+`--prefix`. The core builds from the checked-in
+geometry_code.h and widescreen_code.h.
 The Patch Manager tests cover the switch, restored mappings, perspective
 flag and packet limits. The PGXP tests cover projection and winding.

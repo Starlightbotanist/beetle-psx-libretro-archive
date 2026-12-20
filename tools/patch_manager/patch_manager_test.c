@@ -710,6 +710,22 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
          "restore a cleared frame hook when only widescreen is on");
    frame(ram);
    check(!written_calls, "the shared hook stays in without rewrites");
+   wr32(ram, 0x8001edd8u, 0x0c204840u);
+   wr32(ram, 0x800757b0u, 0x801ab154u);
+   wr32(ram, 0x80075780u, 0x801bfbb0u);
+   frame(ram);
+   check(rd32(ram, 0x8001edd8u) == 0x0c204900u
+         && rd32(ram, 0x800757b0u) == 0x801ab154u
+         && rd32(ram, 0x80075780u) == 0x801bfbb0u,
+         "a preview state keeps its pending draw until the next frame");
+   wr32(ram, 0x8001edd8u, 0x0c012345u);
+   frame(ram);
+   check(!written_calls, "leave an unrelated call at the frame site alone");
+   wr32(ram, 0x8001edd8u, 0x0c00cf14u);
+   frame(ram);
+   check(rd32(ram, 0x8001edd8u) == 0x0c204900u,
+         "a restored original call regains the shared hook");
+
    /* A restored camera-only version has no overlay entry or code. */
    wr32(ram, 0x80016784u, 0x3c028007u);
    wr32(ram, wide->code_address + 24u, 0);
@@ -786,12 +802,14 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
    wr32(ram, 0x80076fd4u, 0x801e67f8u);
    frame(ram);
    check(sites_are(ram, wide, 0) && patch_manager_widescreen_scale == 65536u
-         && patch_manager_widescreen_aspect == 4.0f / 3.0f,
+         && patch_manager_widescreen_aspect == 4.0f / 3.0f
+         && rd32(ram, 0x8001edd8u) == 0x0c00cf14u,
          "a loaded small buffer keeps the original camera and aspect");
    wr32(ram, 0x80076fd4u, 0x801ef7f8u);
    frame(ram);
    check(sites_are(ram, wide, 1) && patch_manager_widescreen_scale == 49152u
-         && patch_manager_widescreen_aspect == 16.0f / 9.0f,
+         && patch_manager_widescreen_aspect == 16.0f / 9.0f
+         && rd32(ram, 0x8001edd8u) == 0x0c204900u,
          "wide again with full buffers");
    patch_manager_set_game(NULL);
    check(!patch_manager_widescreen_border(), "unload clears the border");

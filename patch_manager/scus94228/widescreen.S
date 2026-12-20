@@ -170,4 +170,3 @@ lengths:
 	.byte	4,7,5,9,6,9,8,12
 	.byte	3,0,0,0,4,0,0,0
 spyro_ws_end:
-
