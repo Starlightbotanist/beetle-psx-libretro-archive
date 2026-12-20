@@ -123,6 +123,40 @@ static void test_halfword_depth(void)
             vertex.w == 1.f && !ReadMem(addr)->count,
             "two scalar stores cannot inherit the previous vertex's depth");
 
+      /* A single projected half is not a complete projection. */
+      seed(2, a, i ? 34.75f : 12.25f, 0.f, 256.f);
+      CPU_reg[2].count = 72;
+      PGXP_CPU_SH(itype(0, 2, 0), a, first);
+      PGXP_WriteCB(ReadMem(addr), 0);
+      PGXP_GetVertex(0, &word, &vertex, 0, 0);
+      check(!vertex.valid_w && !(ReadMem(addr)->flags & VALID_2),
+            "a projected half cannot supply depth to a scalar half");
+      seed(2, b, i ? 12.25f : 34.75f, 0.f, 256.f);
+      CPU_reg[2].count = 73;
+      PGXP_CPU_SH(itype(0, 2, 0), b, last);
+      PGXP_GetVertex(0, &word, &vertex, 0, 0);
+      check(!vertex.valid_w && !(ReadMem(addr)->flags & VALID_2),
+            "matching depths from different projections stay separate");
+      seed(2, a, i ? 34.75f : 12.25f, 0.f, 512.f);
+      CPU_reg[2].count = 73;
+      PGXP_CPU_SH(itype(0, 2, 0), a, first);
+      PGXP_GetVertex(0, &word, &vertex, 0, 0);
+      check(!vertex.valid_w && !(ReadMem(addr)->flags & VALID_2),
+            "different depths cannot share a projection ID");
+      {
+         PGXP_value half;
+         ValidateAndCopyMem16(&half, last, b, 0);
+         check(!(half.flags & VALID_2) && !half.count,
+               "the other half cannot borrow a pending depth");
+         ValidateAndCopyMem16(&half, first, a, 0);
+         check((half.flags & VALID_2) && half.count == 73 && half.z == 512.f,
+               "the stored half still carries its own projection");
+      }
+      SetValue(&CPU_reg[2], b);
+      PGXP_CPU_SH(itype(0, 2, 0), b, last);
+      check(!(ReadMem(addr)->flags & VALID_2) && !ReadMem(addr)->count,
+            "a scalar store retires the pending projection");
+
       seed(2, a, i ? 34.75f : 12.25f, 0.f, 512.f);
       CPU_reg[2].count = 73;
       PGXP_CPU_SH(itype(0, 2, 0), a, first);
