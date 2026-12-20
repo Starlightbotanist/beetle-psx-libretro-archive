@@ -88,7 +88,9 @@ This option is on by default. FPS Unlock also enables the same
 optimization. The interpreter recognizes the 25 instructions of the
 game's VSync wait at 0x8005dd34. When successive turns match, it
 advances the countdown up to the next event using Patch Manager's
-polling loop support. The dynamic recompiler runs the original loop.
+polling loop support. Lightrec in Max Performance mode can also pass
+complete turns of this library wait between events. The last turn and
+either exit still run normally.
 
 ## What Geometry Correction changes
 
