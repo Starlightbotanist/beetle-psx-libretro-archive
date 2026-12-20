@@ -2512,13 +2512,13 @@ static const patch_manager_write_t scus94228_old_camera[] = {
 static const uint32_t scus94228_old_fps[] = {0x80815000u};
 
 /* The stock draw can take a third field at 150% in Gnasty's Loot
- * at 32:9. Extra draws use stock time and need no GPU overclock. */
+ * at 32:9. At 170% Twilight Harbor can still repeat a picture at 120. */
 static const patch_manager_value_t scus94228_fps_values[] = {
-   {"59.83",  "59.83fps",  2, 0,   0,      160, 0, 0, 0},
-   {"60",     "60fps",     2, 0,   60000,  160, 0, 0, 0},
-   {"119.65", "119.65fps", 4, 120, 0,      160, 0, 0, 0},
-   {"119.88", "119.88fps", 4, 0,   119880, 160, 0, 0, 0},
-   {"120",    "120fps",    4, 0,   120000, 160, 0, 0, 0}
+   {"59.83",  "59.83fps",  2, 0,   0,      180, 0, 0, 0},
+   {"60",     "60fps",     2, 0,   60000,  180, 0, 0, 0},
+   {"119.65", "119.65fps", 4, 120, 0,      180, 0, 0, 0},
+   {"119.88", "119.88fps", 4, 0,   119880, 180, 0, 0, 0},
+   {"120",    "120fps",    4, 0,   120000, 180, 0, 0, 0}
 };
 
 static const patch_manager_write_t scus94228_fps_writes[] = {
@@ -2583,7 +2583,7 @@ static const patch_manager_patch_t scus94228_patches[] = {
       BEETLE_OPT(patch_scus94228_fps),
       "FPS Unlock",
       "Draws intermediate gameplay frames while keeping the original "
-      "game speed and input timing. Uses at least 160% emulated CPU speed.",
+      "game speed and input timing. Uses at least 180% emulated CPU speed.",
       scus94228_fps_values, scus94228_fps_writes,
       spyro_fps_code, SPYRO_FPS_CODE, SPYRO_FPS_STATE, SPYRO_FPS_STATE,
       scus94228_old_fps, COUNT(scus94228_old_fps), COUNT(spyro_fps_code), 10,

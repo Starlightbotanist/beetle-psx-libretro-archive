@@ -56,8 +56,9 @@ size stays fixed as the game returns to a wide view.
 for one picture per field, or 119.65, 119.88 or 120 for two. The 59.83
 and 119.65 settings follow the console's own field rate. The other
 settings request fixed frontend rates. The patch sets a minimum emulated
-CPU speed of 160% for all rates. At 150%, the 32:9 view in Gnasty's
-Loot can take a third field to draw. A higher user setting is kept.
+CPU speed of 180% for all rates. At 32:9, Gnasty's Loot can take a
+third field to draw at 150%. Twilight Harbor can still repeat a picture
+at 170% with the 120 FPS setting. Higher user settings are preserved.
 Turning FPS Unlock off restores the user's clock. The patch works with
 2 MiB of RAM and the native GPU clock.
 

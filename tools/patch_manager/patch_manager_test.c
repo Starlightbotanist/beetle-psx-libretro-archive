@@ -851,7 +851,7 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
    frame(ram);
    check(sites_are(ram, fps, 1) && rd32(ram, fps->param_address) == 2
          && patch_manager_stock_time(59.826, &presents, &fields)
-         && presents == 1 && fields == 1 && patch_manager_cpu_percent() == 160
+         && presents == 1 && fields == 1 && patch_manager_cpu_percent() == 180
          && !patch_manager_gpu_shift() && !patch_manager_geometry(),
          "60 presents once per field without requiring Geometry Correction");
    check(patch_manager_loops(&loops) == 1 && loops &&
@@ -873,7 +873,7 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
    frame(ram);
    check(rd32(ram, fps->param_address) == 4
          && patch_manager_stock_time(59.826, &presents, &fields)
-         && presents == 2 && fields == 1 && patch_manager_cpu_percent() == 160,
+         && presents == 2 && fields == 1 && patch_manager_cpu_percent() == 180,
          "120 presents twice per field with the same gameplay clock");
    check(patch_manager_loops(&loops) == 1,
          "120 and Code Optimizations share a single VSync wait");
