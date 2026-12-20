@@ -3,7 +3,7 @@
  * alternating lifetimes and change only the storage the new frame uses.
  * The sprite records grow down from the top of the same arena. The old
  * packet addresses and the game's ordering tables stay live for DMA.
- * The original camera setup takes k1 from the hook's delay slot. */
+ * Widescreen alone uses this same entry, up to spyro_quad. */
 	.set noreorder
 	.set noat
 	.equ	spyro_winding_max, 4096

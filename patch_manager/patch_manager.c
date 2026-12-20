@@ -2409,8 +2409,13 @@ BURNING_ROAD_PATCHES(jp, JP)
 #define SPYRO_NCLIP(address, emitter) \
    {address, PATCH_MANAGER_NCLIP_WORD | ((emitter) << 8), 0x4b400006u}
 
+/* Either patch can exceed the game's packet capacity. The frame
+ * selector is the prefix of the geometry code up to the quad hook. */
+static const patch_manager_write_t scus94228_frame = {
+   0x8001EDD8u, JAL(SPYRO_GEOMETRY_CODE), 0x0C00CF14u
+};
+
 static const patch_manager_write_t scus94228_geometry_writes[] = {
-   {0x8001EDD8u, JAL(SPYRO_GEOMETRY_CODE), 0x0C00CF14u},
    /* The untextured terrain and the nearer textured terrain are
     * different meshes. Their face centres can straddle the switch
     * without their edges meeting. Start the far mesh two more bands
@@ -3693,6 +3698,32 @@ static void pm_gone(uint8_t *ram, const patch_manager_patch_t *p,
    }
 }
 
+/* One owner for the shared call, after both patches have settled.
+ * The hook selects storage for the next frame only. Existing packets
+ * and code can still be in use when the last option goes off. */
+static void pm_spyro_frame(uint8_t *ram,
+      void (*code_written)(uint32_t address, uint32_t words))
+{
+   const patch_manager_write_t *call = &scus94228_frame;
+   uint32_t word = pm_read(ram, call->address);
+   int on = pm_in[0] || pm_in[1];
+
+   if (word != call->original && word != call->value &&
+         !pm_is_old_value(scus94228_patches, call->value, word))
+      return;
+   if (on && !pm_in[0])
+   {
+      static const patch_manager_group_t frame = {
+         NULL, 0, {0, 0}, spyro_geometry_code, SPYRO_GEOMETRY_CODE,
+         (SPYRO_QUAD - SPYRO_GEOMETRY_CODE) / 4u, 0
+      };
+      pm_group_code(ram, &frame, code_written);
+      pm_free_add(frame.code_address, frame.code_words);
+   }
+   if (word != (on ? call->value : call->original))
+      pm_write_words(ram, call, 1, on, code_written);
+}
+
 int patch_manager_frame(uint8_t *ram,
       void (*code_written)(uint32_t address, uint32_t words))
 {
@@ -3838,6 +3869,8 @@ int patch_manager_frame(uint8_t *ram,
          }
       }
    }
+   if (pm_game->patches == scus94228_patches)
+      pm_spyro_frame(ram, code_written);
    if (widescreen_state != pm_widescreen_state)
    {
       pm_widescreen_state = widescreen_state;

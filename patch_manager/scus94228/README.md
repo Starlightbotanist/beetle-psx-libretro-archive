@@ -64,8 +64,10 @@ the marker for corrected winding. They use the wrapped screen positions
 the GPU sees and require three distinct projections. A correction keeps
 the native magnitude, using one for a triangle that rounded to zero.
 
-Recovered faces need room for GPU commands. The frame hook selects one
-of two 384 KiB buffers in patch memory. Packets grow upwards and sprites
+Both recovered faces and a wider camera need room for GPU commands.
+Either option enables the same frame hook to select one of two 384 KiB
+buffers in patch memory. Widescreen alone leaves PGXP and winding
+unchanged. Packets grow upwards and sprites
 downwards. An overflow, less than 16 KiB between the cursors, or an
 exhausted budget of 4,096 corrections stops recovery for that frame.
 The budget is part of emulated memory. Changing the option leaves the
