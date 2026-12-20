@@ -338,12 +338,16 @@ void spyro_between(void)
       u32 budget = BUDGET;
       u32 first = (TICK & 1) * 4;
       u32 i;
+      /* Only the game routines need a saved section. The patch code
+       * itself takes no game time and keeps its history in patch RAM. */
+      FREE = 2;
+      __asm__ volatile ("" ::: "memory");
       for (i = 1; i < count; i++)
       {
          int ok = between(first + i - 1, y, count == 2 ? 2 : i, when);
-         /* Restore the game for each draw. Patch memory, including the
-          * winding budget, is outside the free section's saved RAM. */
-         FREE = 3;
+         /* Closing the section restores the game too. Leave it open
+          * only between successive pictures of the same tick. */
+         FREE = ok && i + 1 < count ? 3 : 0;
          __asm__ volatile ("" ::: "memory");
          if (!ok)
          {

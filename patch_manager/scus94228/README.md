@@ -80,6 +80,9 @@ ordinary draw it interpolates the camera, Spyro and matching objects,
 including compatible animation frames. It calls the game's own draw
 routines on the next buffer and exits before the normal synchronization
 wait. Each pass restores RAM, scratchpad, geometry registers and VRAM.
+The patch saves game state only when it has an extra picture to draw.
+At 120 FPS it restores the same starting pose between draws. Closing
+the section handles the final restore, including after a failed capture.
 The live drawing buffer stays available to DMA. The actual display flip
 schedules the saved pictures between the game's own frames. Waiting
 for the flip avoids stepping backwards when a tick takes a third field.

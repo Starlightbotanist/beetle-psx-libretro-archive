@@ -879,6 +879,23 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
    check(sites_are(ram, fps, 1) && fps->code_address >= 0x80816000u &&
          rd32(ram, 0x80815000u) == 0x3c088007u,
          "old calls move without overwriting a saved redraw");
+
+   /* A saved redraw can still return to the previous entry stub.
+    * Keep its stack pointer and pending picture until the game flips. */
+   wr32(ram, fps->code_address, 0);
+   wr32(ram, 0x80816000u, 0x3c088007u);
+   wr32(ram, 0x8001227cu, 0x0c205800u);
+   wr32(ram, 0x8001f084u, 0x0c205819u);
+   wr32(ram, 0x8001f11cu, 0x0c205822u);
+   wr32(ram, fps->state_address + 8, 0x801fff00u);
+   wr32(ram, fps->state_address + 28, 1);
+   frame(ram);
+   check(sites_are(ram, fps, 1) && fps->code_address >= 0x80817000u &&
+         rd32(ram, 0x80816000u) == 0x3c088007u &&
+         rd32(ram, fps->code_address) == fps->code[0] &&
+         rd32(ram, fps->state_address + 8) == 0x801fff00u &&
+         rd32(ram, fps->state_address + 28) == 1,
+         "upgrading Spyro preserves the old code and pending picture");
    patch_manager_select(3, "enabled");
    patch_manager_select(2, "120");
    frame(ram);
@@ -896,6 +913,11 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
          "switching FPS Unlock off releases the three hooks and clock floor");
    check(!patch_manager_loops(&loops) && !loops,
          "switching FPS Unlock off removes the VSync wait");
+   patch_manager_select(2, "60");
+   frame(ram);
+   check(sites_are(ram, fps, 1) && !rd32(ram, fps->state_address + 8) &&
+         !rd32(ram, fps->state_address + 28),
+         "a fresh enable discards previous redraw history");
    patch_manager_set_game(NULL);
 }
 

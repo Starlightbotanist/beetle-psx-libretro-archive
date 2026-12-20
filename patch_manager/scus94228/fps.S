@@ -16,17 +16,12 @@ spyro_fps:
 	beqz	$t0, other
 	 nop
 enter:
-	lui	$t2, 0x1f80
-	addiu	$t3, $zero, 2
-	sw	$t3, 0x2068($t2)
 	sw	$sp, %lo(spyro_saved_sp)($t1)
 	lui	$sp, %hi(spyro_stack)
 	jal	spyro_between
 	 addiu	$sp, $sp, %lo(spyro_stack)
 	lui	$t1, %hi(spyro_saved_sp)
 	lw	$sp, %lo(spyro_saved_sp)($t1)
-	lui	$t2, 0x1f80
-	sw	$zero, 0x2068($t2)
 	lui	$ra, 0x8001
 	j	0x8001ed5c
 	 ori	$ra, $ra, 0x2284

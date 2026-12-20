@@ -2516,7 +2516,7 @@ static const patch_manager_write_t scus94228_old_camera[] = {
 
 #include "scus94228/fps_code.h"
 
-static const uint32_t scus94228_old_fps[] = {0x80815000u};
+static const uint32_t scus94228_old_fps[] = {0x80815000u, 0x80816000u};
 
 /* The stock draw can take a third field at 150% in Gnasty's Loot
  * at 32:9. At 170% Twilight Harbor can still repeat a picture at 120. */
@@ -2595,7 +2595,8 @@ static const patch_manager_patch_t scus94228_patches[] = {
       spyro_fps_code, SPYRO_FPS_CODE, SPYRO_FPS_STATE, SPYRO_FPS_STATE,
       scus94228_old_fps, COUNT(scus94228_old_fps), COUNT(spyro_fps_code), 10,
       COUNT(scus94228_fps_values), COUNT(scus94228_fps_writes),
-      NULL, 0, 0, PATCH_MANAGER_STOCK_TIME | PATCH_MANAGER_EXACT_WORDS,
+      NULL, 0, 0, PATCH_MANAGER_STOCK_TIME | PATCH_MANAGER_EXACT_WORDS |
+      PATCH_MANAGER_STATE_KEPT,
       NULL, 0, NULL, scus94228_shared, COUNT(scus94228_shared)
    },
    {
