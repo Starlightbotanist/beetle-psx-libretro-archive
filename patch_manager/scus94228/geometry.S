@@ -55,8 +55,8 @@ camera:
 	lw	$t3, %lo(spyro_geometry_param)($t3)
 	nop
 	sll	$t3, $t3, 1
-	bltz	$t3, \name\()_size
-	 lui	$t4, 0xfe00
+	bltz	$t3, \name\()_order
+	 andi	$t3, $t5, 0x38
 \name\()_split:
 	j	\split
 	 andi	$t3, $t9, 1
@@ -278,5 +278,40 @@ divide:
 	sra	$t0, $t0, 12
 	j	0x8004fe80	/* DPCS, then pack XY */
 	 sra	$v1, $v1, 12
+
+/* Spyro sorts the whole portal by its mean depth. At close range
+ * the stonework can fall in the same bucket, or up to two behind
+ * it, as the camera turns. Terrain priorities advance in steps of
+ * four buckets (0x80026dc0). Move the sky back by three to draw
+ * it before the stonework. Preserve the visibility test
+ * and the game's separate bias for distant portals. The original
+ * delay slot sets at for the store at 0x8005163c. */
+	.globl	spyro_portal_depth
+spyro_portal_depth:
+	blez	$v1, 1f
+	 slti	$v0, $v1, 0x100
+	beqz	$v0, 1f
+	 nop
+	addiu	$v1, $v1, 3
+1:
+	j	0x8005163c
+	 nop
+
+/* The first priority step (bits 3..5) puts a face four buckets
+ * farther away. Using one depth can put a raised platform behind
+ * the floor below it. Keep local depths for this step only. Higher
+ * priorities can expose objects through a subdivided ledge. Leave
+ * the existing size and portal entry points in place for saves. */
+	.macro	order name
+\name\()_order:
+	xori	$t3, $t3, 8
+	bnez	$t3, \name\()_size
+	 lui	$t4, 0xfe00
+	b	\name\()_split
+	 nop
+	.endm
+
+	order spyro_quad
+	order spyro_triangle
 
 spyro_frame_end:

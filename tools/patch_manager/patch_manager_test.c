@@ -933,6 +933,12 @@ static void spyro_geometry_test(uint8_t *ram, const patch_manager_game_t *game)
          rd32(ram, 0x80028d34u) != 0x18200044u,
          "only the repeated projection gets the depth tag");
 
+   /* A state with the sky clipper can still use the original draw order. */
+   wr32(ram, 0x80051634u, 0x28620100u);
+   frame(ram);
+   check(sites_are(ram, p, 1) && (rd32(ram, 0x80051634u) >> 26) == 2,
+         "restore portal ordering alongside the sky clipper");
+
    /* A save can be executing the previous frame or split hook. */
    wr32(ram, 0x80812400u, 0x3c088006u);
    wr32(ram, 0x8001edd8u, 0x0c204900u);

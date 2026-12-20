@@ -115,6 +115,12 @@ limits. Keep the game's split if any triangle edge spans at least 1024
 pixels horizontally or 512 vertically. The test uses the native screen
 coordinates and the same diagonal the GPU uses for quads.
 
+Keep the game's subdivisions for the first draw priority above zero.
+The pieces then sort at their own depths. One depth for the whole
+face can put a lower tile over a raised platform as the camera rises.
+Higher priorities retain the usual size checks to avoid drawing
+objects through ledges. The game's no-split flag still wins.
+
 During the in-engine movie draw, the game also uses those splits to
 sort the floor around the actors. Keep the splits there so a whole
 floor tile cannot cover a dragon's ankle.
@@ -130,6 +136,11 @@ opening. Both that pass and the fallback for oversized or near-plane
 openings use the same intersection routine. Compute the interpolation
 weight at full GTE precision (12 fractional bits) and round both
 coordinates once per intersection. Use the same weight for colour.
+
+At close range the sky and the inside of the arch can exchange
+draw order as their depths round to the same bucket. Move both sky
+passes back three buckets, just short of a terrain priority step.
+The game keeps its visibility checks and distant portal ordering.
 
 Near-plane clipping stays in place. Both paths pack signed coordinates
 the same way at the boundary between the close and main passes.
