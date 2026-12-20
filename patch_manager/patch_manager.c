@@ -2569,7 +2569,7 @@ static const patch_manager_patch_t scus94228_patches[] = {
       BEETLE_OPT(patch_scus94228_widescreen),
       "Widescreen (Restart)",
       "Widens the view, removes the black borders above and below, and "
-      "keeps menus and counters in proportion. Auto follows "
+      "keeps menus and counters in proportion. Movies stay at 4:3. Auto follows "
       "Widescreen (Hint). Use Core Provided "
       "aspect ratio in the frontend.",
       pm_widescreen_values, scus94228_widescreen_writes,

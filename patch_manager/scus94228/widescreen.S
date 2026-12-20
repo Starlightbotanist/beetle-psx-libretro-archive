@@ -161,7 +161,7 @@ next:
 	 or	$t1, $t1, $t6
 done:
 	lui	$v0, 0x8007
-	j	0x8001678c
+	j	movie
 	 addiu	$v0, $v0, 0x5820
 
 /* Packet lengths in words, indexed by bits 2..5 of GP0 minus 20h.
@@ -169,4 +169,52 @@ done:
 lengths:
 	.byte	4,7,5,9,6,9,8,12
 	.byte	3,0,0,0,4,0,0,0
+/* The movie camera is staged for 4:3. Draw the two side masks last
+ * in the current foreground list, even on frames without titles.
+ * The join below supplies the final link. Keep the same draw offset
+ * and alternating buffer lifetime as the rest of the frame. */
+movie:
+	lui	$t0, 0x8007
+	lw	$t1, 0x57d8($t0)
+	addiu	$t2, $zero, 14
+	bne	$t1, $t2, join
+	 lui	$t1, %hi(spyro_ws_param)
+	lw	$t1, %lo(spyro_ws_param)($t1)
+	lw	$t3, 0x57b0($t0)
+	addiu	$t1, $t1, 128
+	srl	$t1, $t1, 8
+	addiu	$t2, $zero, 256
+	subu	$t1, $t2, $t1
+	blez	$t1, join
+	 lw	$t4, 0x5710($t0)
+	addiu	$t5, $t3, 28
+	sltu	$t4, $t4, $t5
+	bnez	$t4, join
+	 lui	$t6, 0x0600
+	lw	$t7, 0x581c($t0)
+	sw	$t6, 0($t3)
+	lui	$t6, 0x6000
+	sw	$t6, 4($t3)
+	sw	$zero, 8($t3)
+	lui	$t4, 240
+	or	$t4, $t4, $t1
+	sw	$t4, 12($t3)
+	sw	$t6, 16($t3)
+	addiu	$t6, $zero, 512
+	subu	$t6, $t6, $t1
+	sw	$t6, 20($t3)
+	sw	$t4, 24($t3)
+	lw	$t4, 0($t7)
+	sw	$t5, 0x57b0($t0)
+	beqz	$t4, first
+	 sw	$t3, 0($t7)
+	sh	$t3, 0($t4)
+	srl	$t3, $t3, 16
+	b	join
+	 sb	$t3, 2($t4)
+first:
+	sw	$t3, 4($t7)
+join:
+	j	0x8001678c
+	 nop
 spyro_ws_end:

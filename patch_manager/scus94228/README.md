@@ -45,6 +45,11 @@ wide. Rounding X down keeps the one-pixel overlap of the mirrored
 save panels. At wide aspects the game's integer coordinates leave
 fewer horizontal samples for small text.
 
+The in-engine movies stage actors just outside a 4:3 frame. In movie
+mode only, the last foreground packet covers the sides with black
+rectangles. Their width follows the active aspect ratio. The display
+size stays fixed as the game returns to a wide view.
+
 ## FPS Unlock
 
 **Patch Manager → FPS Unlock** is off by default. Select 59.83 or 60
