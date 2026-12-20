@@ -139,6 +139,14 @@ camera:
  * The quad packet is a1,a2,t0,a3. Its two triangles share a2-t0. */
 	.macro	face_size name, quad
 \name\()_size:
+	/* In the movie draw, subdivision also sorts the floor around
+	 * the actors' feet. A whole tile can hide the lower leg. */
+	lui	$t3, 0x8007
+	lw	$t3, 0x57d8($t3)
+	nop
+	addiu	$t3, $t3, -14
+	beqz	$t3, \name\()_split
+	 nop
 	or	$t3, $a1, $a2
 	or	$t3, $t3, $a3
 	.if \quad
@@ -163,4 +171,64 @@ camera:
 
 	face_size spyro_quad, 1
 	face_size spyro_triangle, 0
+
+/* The solid portal sky is a screen rectangle clipped against each
+ * edge of the opening. Its intersections round twice, enough to move
+ * the sides of a distant arch by several pixels. For an opening wholly
+ * on screen, use its projected corners directly. The game keeps X, Y
+ * and depth at 0x80078dd8. Repacking the two halves preserves PGXP.
+ *
+ * The original prologue sets up the colour, packet cursor and ordering
+ * bucket. s5 still points to the current portal. Keep the clipper for
+ * any edge crossing the screen or the camera, before emitting anything. */
+	.macro	corner out, offset
+	lw	$v0, \offset($t8)
+	lw	$v1, \offset+4($t8)
+	nop
+	sll	$v1, $v1, 16
+	or	\out, $v0, $v1
+	.endm
+
+	.globl	spyro_portal
+spyro_portal:
+	lw	$v0, 0($s5)
+	addu	$s3, $s3, $a0
+	lw	$t0, 4($v0)
+	lui	$t8, 0x8008
+	addiu	$t8, $t8, -0x7228
+	addiu	$v0, $t0, -3
+	sltiu	$v0, $v0, 6
+	beqz	$v0, portal_clip
+	 move	$t9, $t8
+	move	$a2, $t0
+portal_check:
+	lw	$v0, 0($t9)
+	lw	$v1, 4($t9)
+	lw	$a3, 8($t9)
+	sltiu	$v0, $v0, 512
+	sltiu	$v1, $v1, 240
+	blez	$a3, portal_clip
+	 and	$v0, $v0, $v1
+	beqz	$v0, portal_clip
+	 addiu	$a2, $a2, -1
+	bnez	$a2, portal_check
+	 addiu	$t9, $t9, 12
+
+	/* Reuse the game's flat triangle emitter and register restore. */
+	corner	$t4, 0
+	corner	$t5, 12
+	addiu	$t0, $t0, -2
+portal_triangle:
+	corner	$t6, 24
+	jal	0x800501b8
+	 addiu	$t8, $t8, 12
+	addiu	$t0, $t0, -1
+	bnez	$t0, portal_triangle
+	 move	$t5, $t6
+	j	0x800501f4
+	 nop
+portal_clip:
+	j	0x8004ff34
+	 nop
+
 spyro_frame_end:

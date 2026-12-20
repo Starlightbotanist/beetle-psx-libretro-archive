@@ -2445,6 +2445,8 @@ static const patch_manager_write_t scus94228_geometry_writes[] = {
    SPYRO_PACK(0x80029984u, SPYRO_PACK_6),
    SPYRO_PACK(0x80029A04u, SPYRO_PACK_7),
 #undef SPYRO_PACK
+   /* Solid portal background, before the detailed sky pass. */
+   {0x8004FF2Cu, J(SPYRO_PORTAL), 0x02649820u},
    /* Actors and secondary actors. */
    SPYRO_NCLIP(0x8002008cu, 0), SPYRO_NCLIP(0x800200e0u, 0),
    SPYRO_NCLIP(0x80020384u, 0),
@@ -2472,7 +2474,7 @@ static const patch_manager_write_t scus94228_geometry_writes[] = {
 #undef SPYRO_NCLIP
 
 static const uint32_t scus94228_old_code[] = {
-   0x80810000u, 0x80811000u, 0x80812000u, 0x80812100u, 0x80812200u
+   0x80810000u, 0x80811000u, 0x80812000u, 0x80812100u, 0x80812200u, 0x80812400u
 };
 
 static const patch_manager_write_t scus94228_gone[] = {

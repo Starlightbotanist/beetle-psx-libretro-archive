@@ -105,6 +105,17 @@ limits. Keep the game's split if any triangle edge spans at least 1024
 pixels horizontally or 512 vertically. The test uses the native screen
 coordinates and the same diagonal the GPU uses for quads.
 
+During the in-engine movie draw, the game also uses those splits to
+sort the floor around the actors. Keep the splits there so a whole
+floor tile cannot cover a dragon's ankle.
+
+The solid sky behind a portal fills a convex opening. Clipping two
+screen triangles against each rounded edge moves the silhouette as
+the camera approaches. For a fully visible opening, draw a fan from
+the original projected corners using the same colour, depth bucket
+and triangle emitter. The game still clips openings that cross the
+screen or camera plane and draws the detailed sky as before.
+
 Near-plane clipping stays in place. Both paths pack signed coordinates
 the same way at the boundary between the close and main passes.
 

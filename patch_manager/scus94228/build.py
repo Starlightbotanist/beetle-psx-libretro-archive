@@ -80,7 +80,7 @@ write_header("geometry", ".text", "spyro_frame", "spyro_frame_end",
              ("spyro_geometry_param", "spyro_winding_budget", "spyro_winding_max",
               "spyro_arena_first", "spyro_arena_second", "spyro_arena_size",
               "spyro_quad", "spyro_triangle", "spyro_centre", "spyro_centres",
-              *(f"spyro_pack_{i}" for i in range(8))))
+              *(f"spyro_pack_{i}" for i in range(8)), "spyro_portal"))
 write_header("widescreen", ".widescreen", "spyro_camera", "spyro_ws_end",
              ("spyro_ws_param", "spyro_overlay"))
 write_header("fps", ".fps", "spyro_fps", "spyro_fps_end",
