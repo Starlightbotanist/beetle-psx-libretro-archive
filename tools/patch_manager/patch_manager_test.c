@@ -728,6 +728,16 @@ static void spyro_widescreen_test(uint8_t *ram, const patch_manager_game_t *game
          "OFF wins over the hint");
    wr32(ram, 0x8001eddcu, 0x241b0c00u);
    wr32(ram, 0x80033c90u, 0xa7bb0010u);
+   frame(ram);
+   check(!rd32(ram, 0x8001eddcu) && rd32(ram, 0x80033c90u) == 0xa7b10010u
+         && sites_are(ram, wide, 0),
+         "OFF restores the earlier camera without the ending fix");
+   wr32(ram, 0x8001eddcu, 0x241b0c00u);
+   wr32(ram, 0x80033c90u, 0xa7bb0010u);
+   wr32(ram, 0x80033274u, 0x24040002u);
+   frame(ram);
+   check(!written_calls && rd32(ram, 0x80033c90u) == 0xa7bb0010u,
+         "an unknown allocator prevents camera migration");
    wr32(ram, 0x80033274u, 0x24040000u);
    patch_manager_select(1, "21:9");
    frame(ram);

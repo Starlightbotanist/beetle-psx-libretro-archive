@@ -3721,12 +3721,13 @@ int patch_manager_frame(uint8_t *ram,
 
       if (p->writes == scus94228_widescreen_writes)
       {
-         /* Restore the two preview words together and only on an exact
-          * match. The allocation is still one of this patch's writes. */
-         if (pm_read(ram, 0x80033C8Cu) == JAL(0x80016CB0u)
-               && pm_read(ram, 0x80033274u) == 0x24040000u
-               && pm_words_are(ram, p, scus94228_old_camera,
-                  COUNT(scus94228_old_camera), PM_CURRENT))
+         /* Both the original cheat and the later preview passed the
+          * scale through k1. Recognize the pair with either allocation
+          * and leave any unrelated version of the game alone. */
+         if (pm_words_are(ram, p, scus94228_old_camera,
+                  COUNT(scus94228_old_camera), PM_CURRENT)
+               && (pm_writes_are(ram, p, PM_ORIGINAL)
+                  || pm_writes_are(ram, p, PM_ANY)))
             pm_write_words(ram, scus94228_old_camera,
                   COUNT(scus94228_old_camera), 0, code_written);
 
