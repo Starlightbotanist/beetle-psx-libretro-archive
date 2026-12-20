@@ -942,6 +942,19 @@ static void spyro_fps_test(uint8_t *ram, const patch_manager_game_t *game)
          "120 and Code Optimizations share a single VSync wait");
    patch_manager_select(3, NULL);
    patch_manager_select(2, NULL);
+   /* A restored extra draw has yet to return through the sync call.
+    * Disabling the next draw cannot change the current return path. */
+   wr32(ram, fps->state_address + 4, 1);
+   frame(ram);
+   check(rd32(ram, 0x8001f084u) == fps->writes[1].value &&
+         rd32(ram, 0x8001227cu) == fps->writes[0].original &&
+         rd32(ram, 0x8001f11cu) == fps->writes[2].original &&
+         rd32(ram, fps->state_address + 8) == 0x801fff00u,
+         "a restored extra draw retains its return hook");
+   frame(ram);
+   check(!written_calls && rd32(ram, 0x8001f084u) == fps->writes[1].value,
+         "the return hook waits for the draw to finish");
+   wr32(ram, fps->state_address + 4, 0);
    frame(ram);
    check(sites_are(ram, fps, 0) && !patch_manager_cpu_percent()
          && !patch_manager_stock_time(59.826, &presents, &fields),

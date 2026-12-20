@@ -2516,7 +2516,9 @@ static const patch_manager_write_t scus94228_old_camera[] = {
 
 #include "scus94228/fps_code.h"
 
-static const uint32_t scus94228_old_fps[] = {0x80815000u, 0x80816000u};
+static const uint32_t scus94228_old_fps[] = {
+   0x80815000u, 0x80816000u, 0x80817000u
+};
 
 /* The stock draw can take a third field at 150% in Gnasty's Loot
  * at 32:9. At 170% Twilight Harbor can still repeat a picture at 120. */
@@ -3871,7 +3873,21 @@ int patch_manager_frame(uint8_t *ram,
           * or an earlier one. The patch's code stays, for the processor
           * may be in it; nothing calls it again */
          if (pm_writes_are(ram, p, PM_ANY))
-            pm_write_all(ram, p, 0, code_written);
+         {
+            /* Spyro must return through spyro_sync while an extra
+             * draw is inside the game's draw routine. Stop new draws
+             * now and remove that last call once the draw is out. */
+            if (p->writes == scus94228_fps_writes &&
+                  pm_read(ram, SPYRO_FPS_STATE + 4) == 1)
+            {
+               if (pm_read(ram, p->writes[0].address) != p->writes[0].original)
+                  pm_write_words(ram, p->writes, 1, 0, code_written);
+               if (pm_read(ram, p->writes[2].address) != p->writes[2].original)
+                  pm_write_words(ram, p->writes + 2, 1, 0, code_written);
+            }
+            else
+               pm_write_all(ram, p, 0, code_written);
+         }
          pm_groups(ram, p, 0, code_written);
       }
       else if (!pm_ready(ram, &p->ready))

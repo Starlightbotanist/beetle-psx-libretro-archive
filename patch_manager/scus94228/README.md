@@ -79,7 +79,10 @@ The patch uses Patch Manager's stock time and picture slots. Before the
 ordinary draw it interpolates the camera, Spyro and matching objects,
 including compatible animation frames. It calls the game's own draw
 routines on the next buffer and exits before the normal synchronization
-wait. Each pass restores RAM, scratchpad, geometry registers and VRAM.
+wait. On entry to a menu, discard unscheduled pictures but keep the
+displayed batch until the next flip. A restored extra draw retains its
+return hook until it finishes, even when FPS Unlock is switched off.
+Each pass restores RAM, scratchpad, geometry registers and VRAM.
 The patch saves game state only when it has an extra picture to draw.
 At 120 FPS it restores the same starting pose between draws. Closing
 the section handles the final restore, including after a failed capture.

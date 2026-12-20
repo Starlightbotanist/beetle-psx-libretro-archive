@@ -10,13 +10,14 @@ SECTIONS
    join_table = 0x80016784;
    draw_table = 0x8005fd64;
    draw_sync = 0x8005f764;
-   /* Leave the previous redraw routines intact for restored states. */
-   .fps 0x80817000 : {
+   /* A restored draw can return to any of the three earlier routines.
+      Keep the same pose history and put new code below the stack. */
+   .history 0x80818000 (NOLOAD) : { *(.bss*) }
+   ASSERT(. <= 0x8081d000, "Spyro FPS history overlaps code")
+   .fps 0x8081d000 : {
       *(.entry) *(.text*) *(.rodata*)
       spyro_fps_end = .;
    }
-   ASSERT(spyro_fps_end <= 0x80818000, "Spyro FPS code exceeds its reservation")
-   .history 0x80818000 (NOLOAD) : { *(.bss*) }
-   ASSERT(. <= spyro_stack - 0x2000, "Spyro FPS history overlaps stack")
+   ASSERT(spyro_fps_end <= spyro_stack - 0x2000, "Spyro FPS code overlaps stack")
    /DISCARD/ : { *(*) }
 }

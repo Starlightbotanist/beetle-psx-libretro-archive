@@ -318,8 +318,13 @@ void spyro_between(void)
    u32 count = state.pictures;
    if (!state.valid || WORD(0x800757d8))
    {
-      drop(0, 8);
-      state.pending.count = state.showing.count = 0;
+      /* A menu can take several fields to draw. Let the display flip
+       * retire the last gameplay batch, even on this transition. */
+      if (!state.valid && !state.showing.count)
+         drop(0, 8);
+      else
+         drop(state.pending.first, state.pending.count);
+      state.pending.count = 0;
       state.valid = 0;
       if (WORD(0x800757d8))
          return;
