@@ -51,8 +51,10 @@ fewer horizontal samples for small text.
 for one picture per field, or 119.65, 119.88 or 120 for two. The 59.83
 and 119.65 settings follow the console's own field rate. The other
 settings request fixed frontend rates. The patch sets a minimum emulated
-CPU speed of 150% so the game can finish its normal drawing in two
-fields. It works with 2 MiB of RAM and the native GPU clock.
+CPU speed of 160% for all rates. At 150%, the 32:9 view in Gnasty's
+Loot can take a third field to draw. A higher user setting is kept.
+Turning FPS Unlock off restores the user's clock. The patch works with
+2 MiB of RAM and the native GPU clock.
 
 This is an interpolated unlock. Input, physics, collisions and timers
 run at the game's pace. Extra pictures cost host processing time and
